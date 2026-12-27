@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
 import re
@@ -12,12 +13,14 @@ import unicodedata
 from pathlib import PurePosixPath
 from typing import Any
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 MAX_FILE = 512 * 1024
 MAX_TOTAL = 4 * 1024 * 1024
 MAX_FILES = 100
 MAX_FINDINGS = 1000
 MAX_INVENTORY = 2000
+MAX_AST_NODES = 50000
+MAX_LINE = 8192
 SOURCE_SUFFIXES = {".py", ".js", ".mjs", ".ts", ".tsx", ".jsx", ".json",
                    ".toml", ".txt", ".md", ".yaml", ".yml", ".css", ".html"}
 DENIED_PARTS = {".git", ".ssh", ".aws", ".env", "secrets", "credentials",
@@ -31,15 +34,21 @@ PLACEHOLDERS = {"example", "placeholder", "changeme", "dummy", "test",
                 "your_api_key", "your_token", "your_password", "not-a-secret",
                 "none", "null", "redacted"}
 # Original, intentionally coarse indicators, not an upstream detector/rule copy.
+LITERAL_KEY = r"(?<![A-Za-z0-9_-])[\"']?([A-Za-z_][A-Za-z0-9_-]{0,79})[\"']?"
 ASSIGN = re.compile(
-    r"""(?ix)(?:^|[^A-Za-z0-9_])["']?(?:api[_-]?key|access[_-]?token|"""
-    r"""secret[_-]?key|password|client[_-]?secret|auth[_-]?token)["']?"""
-    r"""\s*[:=]\s*(["'])([^"'\r\n]{8,512})\1"""
-)
+    LITERAL_KEY + r"[ \t]{0,64}(?::[ \t]{0,32}[A-Za-z_][A-Za-z0-9_.\[\], |]{0,63}[ \t]{0,32}=|[:=])"
+    + r"[ \t]{0,64}([\"'])([^\"'\r\n]{8,512})\2")
+YAML_PLAIN = re.compile(
+    r"^[ \t]{0,64}" + LITERAL_KEY + r"[ \t]{0,32}:[ \t]{1,32}([A-Za-z0-9_./+~-]{8,512})(?:[ \t]{0,32}(?:#.*)?$)")
+CREDENTIAL_SUFFIXES = ("apikey", "accesstoken", "secretkey", "password", "passwd",
+                       "clientsecret", "authtoken", "privatekey", "refreshtoken")
+UNSUPPORTED_MANIFESTS = {"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml",
+                         "pnpm-lock.yml", "uv.lock", "poetry.lock", "pdm.lock",
+                         "pipfile.lock", "pipfile", "yarn.lock", "requirements.lock"}
 PRIVATE_KEY = re.compile(r"-----BEGIN (?:[A-Z0-9 ]{0,40} )?PRIVATE KEY-----")
 TOKEN_SHAPE = re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{25,}|"
                          r"sk-[A-Za-z0-9_-]{24,}|hf_[A-Za-z0-9]{20,})\b")
-BEARER = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~-]{24,}\b")
+BEARER = re.compile(r"(?i)\bBearer[ \t]{1,64}[A-Za-z0-9._~-]{24,}\b")
 CASE_CONTRACT = {
     "guest_to_private_route": {401, 403},
     "member_to_admin_route": {401, 403},
@@ -69,17 +78,35 @@ def checked_parts(name: str) -> tuple[str, ...]:
         if any(word in low for word in ("credential", "secret", "privatekey", "private_key")):
             raise ScopeError("excluded_path")
     final = PurePosixPath(name)
+    if final.name.lower() in UNSUPPORTED_MANIFESTS:
+        raise ScopeError("unsupported_manifest_type")
     if final.suffix.lower() not in SOURCE_SUFFIXES:
         raise ScopeError("unsupported_file_type")
     return tuple(p)
 
 def open_root(path: str) -> int:
-    # POSIX descriptor-relative traversal avoids symlink and FIFO races.
+    """Open explicit root components with no-follow directory handles."""
     if os.name != "posix" or not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
         raise ScopeError("secure_file_open_unavailable")
+    if not isinstance(path, str) or not path or "\0" in path:
+        raise ScopeError("root_unavailable")
+    parts = path.split("/")
+    if ".." in parts:
+        raise ScopeError("unsafe_root")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = None
     try:
-        return os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        fd = os.open("/" if path.startswith("/") else ".", flags)
+        for part in parts:
+            if part in {"", "."}:
+                continue
+            child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        return fd
     except OSError:
+        if fd is not None:
+            os.close(fd)
         raise ScopeError("root_unavailable") from None
 
 def read_file(rootfd: int, name: str, remaining: int) -> bytes:
@@ -107,7 +134,10 @@ def read_file(rootfd: int, name: str, remaining: int) -> bytes:
         after = os.fstat(fd)
         if len(data) > limit:
             raise ScopeError("size_limit")
-        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+        if (not stat.S_ISREG(after.st_mode) or after.st_nlink != 1 or
+                (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+                != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)
+                or len(data) != before.st_size):
             raise ScopeError("file_changed_during_read")
         return bytes(data)
     except ScopeError:
@@ -130,9 +160,38 @@ def placeholder(value: str) -> bool:
     cleaned = value.lower().strip()
     return cleaned in PLACEHOLDERS or cleaned.startswith(("example_", "dummy_", "fixture_"))
 
-def indicators(content: str, file_index: int) -> list[dict[str, Any]]:
+def credential_named(key: str) -> bool:
+    return re.sub(r"[_-]", "", key).casefold().endswith(CREDENTIAL_SUFFIXES)
+
+def named_literal_findings(line: str, yaml: bool, stats: dict | None) -> bool:
+    found = False
+    values = ((m.group(1), m.group(3)) for m in ASSIGN.finditer(line))
+    for key, value in values:
+        if not credential_named(key):
+            continue
+        if placeholder(value):
+            if stats is not None:
+                stats["placeholder_literal_suppressed"] += 1
+        else:
+            found = True
+    if yaml:
+        match = YAML_PLAIN.match(line)
+        if match and credential_named(match.group(1)):
+            if placeholder(match.group(2)):
+                if stats is not None:
+                    stats["placeholder_literal_suppressed"] += 1
+            else:
+                found = True
+    return found
+
+def indicators(content: str, file_index: int, limit: int | None = None, *,
+               yaml: bool = False, stats: dict | None = None) -> list[dict[str, Any]]:
     output: list[dict[str, Any]] = []
-    for line_no, line in enumerate(content.splitlines(), 1):
+    limit = MAX_FINDINGS if limit is None else limit
+    for line_no, line in enumerate(content.split("\n"), 1):
+        line = line.removesuffix("\r")
+        if len(line) > MAX_LINE:
+            continue  # Audit marks the file incomplete; never scan oversized lines.
         # Only code indicating a probable literal secret; no captured value is retained.
         types = set()
         if PRIVATE_KEY.search(line):
@@ -141,13 +200,68 @@ def indicators(content: str, file_index: int) -> list[dict[str, Any]]:
             types.add("token_shape")
         if BEARER.search(line):
             types.add("literal_bearer_shape")
-        if any(not placeholder(m.group(2)) for m in ASSIGN.finditer(line)):
+        if named_literal_findings(line, yaml, stats):
             types.add("credential_named_literal")
         for rule in sorted(types):
             output.append({"file_index": file_index, "line": line_no,
                            "indicator": rule, "classification": "potential",
                            "value": "[REDACTED]"})
+            if len(output) > limit:
+                return output  # At most cap + 1, enough to signal truncation.
     return output
+
+def python_static_review(content: str, file_index: int, limit: int | None = None) -> list[dict[str, Any]]:
+    """Bounded syntax-tree review, without executing source or resolving imports.
+
+    Rules identify review candidates only, not confirmed vulnerabilities. Literal
+    qualified names are used; aliases, shadowing and dynamic calls are not
+    resolved. Source fragments and argument values are never returned.
+    """
+    try:
+        tree = ast.parse(content, filename="<source>", mode="exec")
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        raise ScopeError("python_syntax_review_unavailable") from None
+    out: list[dict[str, Any]] = []
+    limit = MAX_FINDINGS if limit is None else limit
+    def name(node: ast.AST) -> str:
+        if isinstance(node, ast.Name):
+            return node.id
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            return node.value.id + "." + node.attr
+        return ""
+    def keyword(node: ast.Call, target: str, literal: bool) -> bool:
+        return any(k.arg == target and isinstance(k.value, ast.Constant)
+                   and k.value.value is literal for k in node.keywords)
+    def record(node: ast.AST, rule: str, severity: str) -> None:
+        if len(out) > limit:
+            return
+        out.append({"file_index": file_index, "line": node.lineno,
+                    "rule": rule, "severity": severity, "classification": "potential",
+                    "value": "[REDACTED]"})
+    for count, node in enumerate(ast.walk(tree), 1):
+        if count > MAX_AST_NODES:
+            raise ScopeError("python_syntax_node_limit")
+        if isinstance(node, ast.Call):
+            called = name(node.func)
+            if called in {"eval", "exec", "builtins.eval", "builtins.exec"}:
+                record(node, "dynamic_execution_call", "high")
+            elif called in {"pickle.load", "pickle.loads", "dill.load", "dill.loads",
+                            "marshal.load", "marshal.loads", "joblib.load"}:
+                record(node, "deserialisation_requires_review", "high")
+            elif called in {"subprocess.run", "subprocess.Popen", "subprocess.call",
+                            "subprocess.check_call", "subprocess.check_output"} and keyword(node, "shell", True):
+                record(node, "subprocess_shell_enabled", "high")
+            elif called == "os.system":
+                record(node, "shell_execution_call", "high")
+            elif called in {"requests.get", "requests.post", "requests.put",
+                            "requests.patch", "requests.delete", "requests.request",
+                            "httpx.get", "httpx.post", "httpx.Client", "httpx.AsyncClient"} and keyword(node, "verify", False):
+                record(node, "tls_verification_disabled", "high")
+        elif isinstance(node, ast.ExceptHandler):
+            broad = node.type is None or name(node.type) in {"Exception", "BaseException"}
+            if broad and node.body and all(isinstance(x, ast.Pass) for x in node.body):
+                record(node, "silent_broad_exception", "medium")
+    return sorted(out, key=lambda x: (x["line"], x["rule"]))
 
 def strict_json(content: str) -> Any:
     def pairs(items):
@@ -175,6 +289,8 @@ def package_name(name: str, *, npm: bool = False) -> str:
     return name
 
 def parse_req(raw: str, index: int, section: str) -> dict[str, Any] | None:
+    if len(raw) > MAX_LINE:
+        raise ScopeError("unsupported_requirement")
     value = raw.strip()
     if not value or value.startswith("#"):
         return None
@@ -186,15 +302,22 @@ def parse_req(raw: str, index: int, section: str) -> dict[str, Any] | None:
         raise ScopeError("unsupported_requirement")
     name = package_name(match.group(1))
     rest = match.group(2).strip()
-    if rest and rest[0] not in "<>=!~;":
+    # Strict, intentionally limited grammar: simple numeric comparison clauses,
+    # comma joined; no markers, direct references, hashes, or path expressions.
+    clause = r"(?:===|==|!=|~=|<=|>=|<|>)[ \t]*[0-9][A-Za-z0-9.*+-]{0,63}"
+    if rest and not re.fullmatch(clause + r"(?:[ \t]*,[ \t]*" + clause + r")*", rest):
         raise ScopeError("unsupported_requirement")
     # Report the dependency name and pin status; never output arbitrary constraint text.
     return {"file_index": index, "ecosystem": "python", "section": section,
             "name": name, "exact_pin": bool(EXACT_PY.fullmatch(rest))}
 
-def inventory(name: str, content: str, index: int) -> tuple[list[dict], int, bool]:
+def inventory(name: str, content: str, index: int, limit: int | None = None) -> tuple[list[dict], int, bool]:
     base = PurePosixPath(name).name.lower()
     items: list[dict] = []
+    limit = MAX_INVENTORY if limit is None else limit
+    def keep(item: dict) -> None:
+        if len(items) <= limit:
+            items.append(item)
     rejected = 0
     is_manifest = (base == "package.json" or base == "pyproject.toml"
                    or (base.startswith("requirements") and base.endswith(".txt")))
@@ -211,7 +334,7 @@ def inventory(name: str, content: str, index: int) -> tuple[list[dict], int, boo
                     raise ScopeError("invalid_requirement")
                 item = parse_req(raw, index, section)
                 if item is not None:
-                    items.append(item)
+                    keep(item)
             except ScopeError:
                 rejected += 1
     if base.startswith("requirements"):
@@ -220,20 +343,25 @@ def inventory(name: str, content: str, index: int) -> tuple[list[dict], int, boo
         doc = strict_json(content)
         if not isinstance(doc, dict):
             raise ScopeError("invalid_manifest")
+        rejected += sum(field in doc for field in ("overrides", "resolutions", "workspaces", "bundledDependencies", "bundleDependencies"))
+        # pnpm's top-level config may include resolution overrides.
+        rejected += int("pnpm" in doc)
         for field in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies"):
             entries = doc.get(field, {})
             if not isinstance(entries, dict):
                 rejected += 1
                 continue
-            for key, value in entries.items():
+            for key in sorted(entries):
+                value = entries[key]
                 try:
                     key = package_name(key, npm=True)
                     if not isinstance(value, str):
                         raise ScopeError("invalid_dependency")
                     # No URLs, local paths, execution or registry requests.
-                    if "://" in value or value.startswith(("git", "file:", "workspace:", "link:")):
+                    allowed = r"(?:[~^<>=]?[0-9xX*][A-Za-z0-9.*+-]{0,63}|latest|next|beta|alpha)(?:[ \t]+(?:[~^<>=]?[0-9][A-Za-z0-9.*+-]{0,63}|\|\|))*"
+                    if len(value) > MAX_LINE or not re.fullmatch(allowed, value.strip()):
                         raise ScopeError("unsupported_dependency_source")
-                    items.append({"file_index": index, "ecosystem": "javascript",
+                    keep({"file_index": index, "ecosystem": "javascript",
                                   "section": field, "name": key,
                                   "exact_pin": bool(EXACT_JS.fullmatch(value.strip()))})
                 except ScopeError:
@@ -252,8 +380,8 @@ def inventory(name: str, content: str, index: int) -> tuple[list[dict], int, boo
             rejected += 1
         else:
             # Extras keys may be arbitrary labels; not included in reports.
-            for entries in extras.values():
-                req_list(entries, "optional-dependencies")
+            for key in sorted(extras):
+                req_list(extras[key], "optional-dependencies")
         build = doc.get("build-system", {})
         if isinstance(build, dict):
             req_list(build.get("requires", []), "build-requires")
@@ -261,9 +389,11 @@ def inventory(name: str, content: str, index: int) -> tuple[list[dict], int, boo
             rejected += 1
         tool = doc.get("tool", {})
         dynamic = project.get("dynamic", [])
-        if not isinstance(tool, dict) or "poetry" in tool or "pdm" in tool:
+        if "dependency-groups" in doc:
+            rejected += 1
+        if not isinstance(tool, dict) or any(k in tool for k in ("poetry", "pdm", "uv")):
             rejected += 1  # not silently treat non-PEP-621 manifests as complete
-        if not isinstance(dynamic, list) or "dependencies" in dynamic:
+        if not isinstance(dynamic, list) or any(x in ("dependencies", "optional-dependencies") for x in dynamic):
             rejected += 1
     return items, rejected, True
 
@@ -271,10 +401,14 @@ def audit(root: str, files: list[str]) -> dict:
     report = {"schema": "defensive-source-audit/1", "tool_version": VERSION,
               "scope": "explicit-local-source-files-only", "file_count": len(files),
               "scanned_files": 0, "warnings": [], "indicators": [],
+              "suppression_counts": {"placeholder_literal_suppressed": 0},
+              "python_static_findings": [], "python_files_reviewed": 0,
               "dependency_inventory": [], "manifests_scanned": 0,
               "network_calls": 0, "source_modified": False,
               "limitations": ["heuristic potential indicators, not proven leaks",
                               "inventory only; no CVE or transitive dependency resolution",
+                              "syntax-only Python rules; not dataflow or full vulnerability analysis",
+                              "network_calls and source_modified are design invariants, not measured telemetry",
                               "not a penetration test or security guarantee"]}
     if not files or len(files) > MAX_FILES or len(set(files)) != len(files):
         report["warnings"].append({"reason": "invalid_file_list"})
@@ -292,13 +426,25 @@ def audit(root: str, files: list[str]) -> dict:
                         remaining -= len(data)
                         content = decode(data)
                         report["scanned_files"] += 1
-                        found = indicators(content, i)
+                        if any(len(line.removesuffix("\r")) > MAX_LINE for line in content.split("\n")):
+                            report["warnings"].append({"file_index": i, "reason": "line_length_limit"})
                         room = max(0, MAX_FINDINGS - len(report["indicators"]))
+                        found = indicators(content, i, room, yaml=PurePosixPath(name).suffix.lower() in {".yaml", ".yml"}, stats=report["suppression_counts"])
                         report["indicators"].extend(found[:room])
                         if len(found) > room:
                             report["warnings"].append({"file_index": i, "reason": "indicator_output_limit"})
-                        items, denied, yes = inventory(name, content, i)
+                        if PurePosixPath(name).suffix.lower() == ".py":
+                            try:
+                                room = max(0, MAX_FINDINGS - len(report["python_static_findings"]))
+                                candidates = python_static_review(content, i, room)
+                                report["python_files_reviewed"] += 1
+                                report["python_static_findings"].extend(candidates[:room])
+                                if len(candidates) > room:
+                                    report["warnings"].append({"file_index": i, "reason": "python_static_output_limit"})
+                            except ScopeError as e:
+                                report["warnings"].append({"file_index": i, "reason": e.args[0]})
                         room = max(0, MAX_INVENTORY - len(report["dependency_inventory"]))
+                        items, denied, yes = inventory(name, content, i, room)
                         report["dependency_inventory"].extend(items[:room])
                         if len(items) > room:
                             report["warnings"].append({"file_index": i, "reason": "inventory_output_limit"})
@@ -312,7 +458,7 @@ def audit(root: str, files: list[str]) -> dict:
             finally:
                 os.close(rfd)
     report["status"] = ("incomplete" if report["warnings"] else
-                        "review_required" if report["indicators"] else "no_indicator_within_scope")
+                        "review_required" if report["indicators"] or report["python_static_findings"] else "no_indicator_within_scope")
     return report
 
 def spreadsheet_safe(value: Any) -> Any:
@@ -342,11 +488,21 @@ def fixture_contract(observations: dict[str, int]) -> dict:
             "failed_scenarios": failures, "scope": "offline-synthetic-observations-only"}
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Read-only, offline defensive source audit")
+    class SafeParser(argparse.ArgumentParser):
+        def error(self, message):
+            self.exit(3, "Invalid arguments; use --help.\n")
+    parser = SafeParser(description="Read-only, offline defensive source audit")
+    parser.add_argument("--version", action="version", version=VERSION)
     parser.add_argument("--root", required=True, help="Local authorised project root")
     parser.add_argument("--file", action="append", required=True, help="Relative source file (repeatable)")
     args = parser.parse_args()
-    report = audit(args.root, args.file)
+    try:
+        report = audit(args.root, args.file)
+    except Exception:
+        # Report a fixed diagnostic only: exceptions can contain sensitive input.
+        print(json.dumps({"schema": "defensive-source-audit/1", "tool_version": VERSION,
+                          "status": "incomplete", "warnings": [{"reason": "internal_error"}]}))
+        return 3
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return {"incomplete": 2, "review_required": 1, "no_indicator_within_scope": 0}[report["status"]]
 

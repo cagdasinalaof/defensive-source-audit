@@ -390,5 +390,110 @@ except Exception:
         self.assertNotIn("fictional-tool",json.dumps(r))
         self.assertEqual(len(r["dependency_inventory"]),1)
 
+    def test_selection_file_matches_explicit_list(self):
+        self.file("app.py", "x=1")
+        self.file("requirements.txt", "example-package==1.2.3")
+        self.file("selection.txt", "# selected source files\r\napp.py\r\n\nrequirements.txt\n")
+        names = audit.load_selection(str(self.root), "selection.txt")
+        self.assertEqual(names, ["app.py", "requirements.txt"])
+        self.assertEqual(self.run_files(*names),self.run_files("app.py","requirements.txt"))
+
+    def test_selection_file_invalid_paths_do_not_echo(self):
+        for line in ("../private.txt","https://fiction.invalid/x.py","*.py",".env","app.py\napp.py","selection.txt"):
+            self.file("selection.txt", line)
+            with self.assertRaises(audit.ScopeError):
+                audit.load_selection(str(self.root), "selection.txt")
+
+    def test_selection_file_symlink_size_and_encoding(self):
+        p=self.file("actual.txt","app.py")
+        (self.root/"selection.txt").symlink_to(p)
+        with self.assertRaises(audit.ScopeError):
+            audit.load_selection(str(self.root),"selection.txt")
+        (self.root/"large.txt").write_bytes(b"x"*(audit.MAX_SELECTION_FILE+1))
+        (self.root/"invalid.txt").write_bytes(b"\xff")
+        for name in ("large.txt","invalid.txt"):
+            with self.assertRaises(audit.ScopeError):
+                audit.load_selection(str(self.root),name)
+
+    def test_selection_file_count_limit(self):
+        self.file("selection.txt","\n".join(f"file{i}.py" for i in range(audit.MAX_FILES+1)))
+        with self.assertRaises(audit.ScopeError):
+            audit.load_selection(str(self.root),"selection.txt")
+
+    def test_human_reports_redacted_and_deterministic(self):
+        self.file("app.py",'password="illustrative-fixture-only"\neval(value)\n')
+        self.file("requirements.txt","example-package==1.2.3")
+        r=self.run_files("app.py","requirements.txt")
+        for fmt in ("text","markdown"):
+            output=audit.render_report(r,fmt)
+            self.assertEqual(output,audit.render_report(r,fmt))
+            self.assertIn("Review required",output)
+            self.assertIn("[REDACTED]",output)
+            self.assertIn("example-package",output)
+            for text in ("illustrative-fixture-only","1.2.3",str(self.root),"app.py","requirements.txt"):
+                self.assertNotIn(text,output)
+
+    def test_cli_selection_and_output_formats(self):
+        import contextlib
+        from io import StringIO
+        self.file("app.py","x=1")
+        self.file("selection.txt","app.py")
+        for fmt in ("json","text","markdown"):
+            capture=StringIO()
+            argv=["audit.py","--root",str(self.root),"--file-list","selection.txt","--format",fmt]
+            with mock.patch("sys.argv",argv),contextlib.redirect_stdout(capture):
+                self.assertEqual(audit.main(),0)
+            self.assertNotIn("app.py",capture.getvalue())
+            if fmt=="json":
+                self.assertEqual(json.loads(capture.getvalue())["status"],"no_indicator_within_scope")
+            else:
+                self.assertIn("No indicator within scope",capture.getvalue())
+
+    def test_cli_invalid_selection_is_incomplete_and_redacted(self):
+        import contextlib
+        from io import StringIO
+        self.file("selection.txt","../fictional-private.py")
+        capture=StringIO()
+        argv=["audit.py","--root",str(self.root),"--file-list","selection.txt"]
+        with mock.patch("sys.argv",argv),contextlib.redirect_stdout(capture):
+            self.assertEqual(audit.main(),2)
+        result=json.loads(capture.getvalue())
+        self.assertEqual(result["warnings"],[{"reason":"invalid_selection_file"}])
+        self.assertEqual(result["scanned_files"],0)
+        self.assertNotIn("fictional-private.py",capture.getvalue())
+
+    def test_cli_selection_mutual_exclusion(self):
+        import contextlib
+        from io import StringIO
+        capture=StringIO()
+        argv=["audit.py","--root",str(self.root),"--file-list","selection.txt","--file","app.py"]
+        with mock.patch("sys.argv",argv),contextlib.redirect_stderr(capture),self.assertRaises(SystemExit) as ctx:
+            audit.main()
+        self.assertEqual(ctx.exception.code,3)
+        self.assertNotIn("selection.txt",capture.getvalue())
+
+    def test_golden_human_reports(self):
+        self.file("app.py", 'password = "illustrative-fixture-only"\neval(value)\n')
+        self.file("requirements.txt","example-package==1.2.3\n")
+        r=self.run_files("app.py","requirements.txt")
+        for fmt, name in (("text","SYNTHETIC-REPORT.txt"),("markdown","SYNTHETIC-REPORT.md")):
+            self.assertEqual(audit.render_report(r,fmt)+"\n", Path(__file__).with_name(name).read_text(encoding="utf-8"))
+
+    def test_file_list_no_network_and_read_only(self):
+        source=self.file("app.py","x=1")
+        listing=self.file("selection.txt","app.py")
+        before=(source.read_bytes(),listing.read_bytes())
+        with mock.patch("socket.socket",side_effect=AssertionError("network forbidden")):
+            names=audit.load_selection(str(self.root),"selection.txt")
+            self.assertEqual(self.run_files(*names)["status"],"no_indicator_within_scope")
+        self.assertEqual(before,(source.read_bytes(),listing.read_bytes()))
+
+    def test_published_source_self_audit_reproducible(self):
+        root=str(Path(__file__).resolve().parent)
+        names=audit.load_selection(root,"SELF-AUDIT-FILES.txt")
+        actual=audit.audit(root,names)
+        fixture=Path(__file__).with_name("SELF-AUDIT-REPORT.json").read_text(encoding="utf-8")
+        self.assertEqual(audit.render_report(actual,"json")+"\n",fixture)
+
 if __name__ == "__main__":
     unittest.main()

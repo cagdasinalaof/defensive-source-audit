@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.3.0
+
+- Add deterministic redacted plain-text and Markdown output formats without changing JSON default or source review semantics.
+- Add bounded, explicit local file-list selector, fail-closed validation, no glob or remote targets.
+- Provide reproducible synthetic samples across all formats and documented, explicit public-source self-audit.
+- 63 local synthetic tests passed; current remote test status is linked in README.
+
 ## v0.2.1
 
 - Restore potential credential detection after unrelated typed function parameters and recognise dash-prefixed quoted and simple unquoted configuration literals.

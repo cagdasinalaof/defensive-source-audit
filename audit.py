@@ -13,7 +13,7 @@ import unicodedata
 from pathlib import PurePosixPath
 from typing import Any
 
-VERSION = "0.2.1"
+VERSION = "0.3.0"
 MAX_FILE = 512 * 1024
 MAX_TOTAL = 4 * 1024 * 1024
 MAX_FILES = 100
@@ -21,6 +21,7 @@ MAX_FINDINGS = 1000
 MAX_INVENTORY = 2000
 MAX_AST_NODES = 50000
 MAX_LINE = 8192
+MAX_SELECTION_FILE = 32768
 SOURCE_SUFFIXES = {".py", ".js", ".mjs", ".ts", ".tsx", ".jsx", ".json",
                    ".toml", ".txt", ".md", ".yaml", ".yml", ".css", ".html"}
 DENIED_PARTS = {".git", ".ssh", ".aws", ".env", "secrets", "credentials",
@@ -510,6 +511,86 @@ def fixture_contract(observations: dict[str, int]) -> dict:
             "passed": len(CASE_CONTRACT)-len(failures), "total": len(CASE_CONTRACT),
             "failed_scenarios": failures, "scope": "offline-synthetic-observations-only"}
 
+def load_selection(root: str, selection: str) -> list[str]:
+    """Read an explicitly selected UTF-8 list of local relative source files.
+
+    No recursive includes, glob expansion, URL input, command execution,
+    or paths outside the existing authorised root.
+    """
+    if PurePosixPath(selection).suffix.lower() != ".txt":
+        raise ScopeError("invalid_selection_file")
+    rfd = open_root(root)
+    try:
+        content = decode(read_file(rfd, selection, MAX_SELECTION_FILE))
+    finally:
+        os.close(rfd)
+    names: list[str] = []
+    for raw in content.split("\n"):
+        line=raw.removesuffix("\r").strip()
+        if not line or line.startswith("#"):
+            continue
+        checked_parts(line)
+        if len(names) >= MAX_FILES:
+            raise ScopeError("invalid_selection_file")
+        names.append(line)
+    if not names or len(names) != len(set(names)) or selection in names:
+        raise ScopeError("invalid_selection_file")
+    return names
+
+def render_report(report: dict[str, Any], fmt: str) -> str:
+    """Render trusted, locally generated report only, never original source."""
+    if fmt == "json":
+        return json.dumps(report, ensure_ascii=False, indent=2)
+    if fmt not in {"text", "markdown"}:
+        raise ValueError("unsupported output format")
+    markdown = fmt == "markdown"
+    def heading(label: str, top: bool = False) -> str:
+        return (("# " if top else "## ") + label) if markdown else label.upper()
+    def bullet(line: str) -> str:
+        return ("- " if markdown else "  ") + line
+    status = report["status"]
+    label = {"no_indicator_within_scope":"No indicator within scope",
+             "review_required":"Review required",
+             "incomplete":"Incomplete — do not treat as a pass"}[status]
+    out=[heading(f"Defensive Source Audit {report['tool_version']}", True), "",
+         f"Status: {label}"]
+    if "file_count" in report:
+        out.extend(["",heading("Coverage"),
+                    bullet(f"Files scanned: {report['scanned_files']} / {report['file_count']}"),
+                    bullet(f"Python files reviewed: {report['python_files_reviewed']}"),
+                    bullet(f"Manifest files inventoried: {report['manifests_scanned']}"),
+                    bullet(f"Potential credential indicators: {len(report['indicators'])}"),
+                    bullet(f"Potential Python syntax findings: {len(report['python_static_findings'])}"),
+                    bullet(f"Dependency inventory entries: {len(report['dependency_inventory'])}"),
+                    bullet(f"Recognised placeholder literals suppressed: {report['suppression_counts']['placeholder_literal_suppressed']}")])
+        out.extend(["", heading("Potential findings")])
+        if not report["indicators"] and not report["python_static_findings"]:
+            out.append(bullet("No emitted findings within the reviewed scope."))
+        for row in report["indicators"]:
+            out.append(bullet(f"File {row['file_index']}, line {row['line']}: {row['indicator']} — potential, value [REDACTED]"))
+        for row in report["python_static_findings"]:
+            out.append(bullet(f"File {row['file_index']}, line {row['line']}: {row['rule']} — potential {row['severity']}, value [REDACTED]"))
+        out.extend(["", heading("Dependency inventory")])
+        if not report["dependency_inventory"]:
+            out.append(bullet("No emitted dependency entries."))
+        for row in report["dependency_inventory"]:
+            pin="exact pin" if row["exact_pin"] else "not exact-pinned"
+            out.append(bullet(f"File {row['file_index']}: {row['ecosystem']} / {row['section']} / {row['name']} — {pin}"))
+    out.extend(["", heading("Warnings")])
+    if not report["warnings"]:
+        out.append(bullet("No emitted warnings."))
+    for row in report["warnings"]:
+        where=f"File {row['file_index']}: " if "file_index" in row else ""
+        count=f" (count {row['count']})" if "count" in row else ""
+        out.append(bullet(where+row["reason"]+count))
+    out.extend(["",heading("Limits and privacy"),
+                bullet("Only explicit local source selections. No paths or matched values in this report."),
+                bullet("A clean result is not a security guarantee. Keep package metadata private until reviewed."),
+                bullet("No network calls or source modifications by design; not measured system telemetry.")])
+    for line in report.get("limitations", []):
+        out.append(bullet(line))
+    return "\n".join(out)
+
 def main() -> int:
     class SafeParser(argparse.ArgumentParser):
         def error(self, message):
@@ -517,16 +598,28 @@ def main() -> int:
     parser = SafeParser(description="Read-only, offline defensive source audit")
     parser.add_argument("--version", action="version", version=VERSION)
     parser.add_argument("--root", required=True, help="Local authorised project root")
-    parser.add_argument("--file", action="append", required=True, help="Relative source file (repeatable)")
+    selection = parser.add_mutually_exclusive_group(required=True)
+    selection.add_argument("--file", action="append", help="Relative source file (repeatable)")
+    selection.add_argument("--file-list", help="Explicit local UTF-8 .txt list, one relative file per line")
+    parser.add_argument("--format", choices=("json", "text", "markdown"), default="json",
+                        help="Output format (default JSON)")
     args = parser.parse_args()
     try:
-        report = audit(args.root, args.file)
+        if args.file_list is not None:
+            try:
+                names = load_selection(args.root, args.file_list)
+                report = audit(args.root, names)
+            except ScopeError:
+                report = audit(args.root, [])
+                report["warnings"] = [{"reason": "invalid_selection_file"}]
+        else:
+            report = audit(args.root, args.file)
     except Exception:
         # Report a fixed diagnostic only: exceptions can contain sensitive input.
-        print(json.dumps({"schema": "defensive-source-audit/1", "tool_version": VERSION,
-                          "status": "incomplete", "warnings": [{"reason": "internal_error"}]}))
+        print(render_report({"schema": "defensive-source-audit/1", "tool_version": VERSION,
+                          "status": "incomplete", "warnings": [{"reason": "internal_error"}]}, args.format))
         return 3
-    print(json.dumps(report, ensure_ascii=False, indent=2))
+    print(render_report(report, args.format))
     return {"incomplete": 2, "review_required": 1, "no_indicator_within_scope": 0}[report["status"]]
 
 if __name__ == "__main__":

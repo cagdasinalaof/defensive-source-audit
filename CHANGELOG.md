@@ -3,7 +3,7 @@
 ## v0.4.0
 
 - Extend narrowly scoped credential-name families and Compose-style environment-list literal recognition; support selected requirement filename/directory variants; fixed anonymous file-list diagnostics and output failure status.
-- Add a standard macOS-15/Python 3.13 CI candidate job; platform support is pending CI verification.
+- Add a standard macOS-15/Python 3.13 CI candidate job; the original system temporary root was intentionally denied, so test fixtures use a temporary directory in their canonical workspace; production exclusions are unchanged. Platform support is pending CI verification.
 - Add deterministic fixed-allowlist release ZIP builder and SHA256SUMS; clarify Markdown identifiers and effective file indices.
 - Add bounded offline comparison for complete same-version JSON reports with matching coverage and explicit ordered-scope attestation.
 - Emit aggregate potential rule counts, defensive guidance and dependency pin counts only; reject untrusted report fields or incomparable scope.

@@ -12,7 +12,7 @@ import compare_reports
 
 class CompareReportsTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent, prefix='audit-fixture-')
         self.root = Path(self.tmp.name).resolve()
         self.file = self.root / "sample.py"
         self.manifest = self.root / "requirements.txt"

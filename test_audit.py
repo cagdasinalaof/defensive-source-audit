@@ -8,7 +8,7 @@ import audit
 
 class AuditTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent, prefix='audit-fixture-')
         self.root = Path(self.tmp.name).resolve()
     def tearDown(self):
         self.tmp.cleanup()

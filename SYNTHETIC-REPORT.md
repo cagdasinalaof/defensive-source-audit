@@ -1,4 +1,4 @@
-# Defensive Source Audit 0.3.0
+# Defensive Source Audit 0.4.0
 
 Status: Review required
 
@@ -12,11 +12,11 @@ Status: Review required
 - Recognised placeholder literals suppressed: 0
 
 ## Potential findings
-- File 1, line 1: credential_named_literal — potential, value [REDACTED]
-- File 1, line 2: dynamic_execution_call — potential high, value [REDACTED]
+- File 1, line 1: `credential_named_literal` — potential, value `[REDACTED]`
+- File 1, line 2: `dynamic_execution_call` — potential high, value `[REDACTED]`
 
 ## Dependency inventory
-- File 2: python / requirements / example-package — exact pin
+- File 2: `python` / `requirements` / `example-package` — exact pin
 
 ## Warnings
 - No emitted warnings.

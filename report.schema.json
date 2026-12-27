@@ -55,6 +55,14 @@
               "count": {
                 "type": "integer",
                 "minimum": 1
+              },
+              "selection_line": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 32769
+              },
+              "detail": {
+                "type": "string"
               }
             },
             "additionalProperties": false

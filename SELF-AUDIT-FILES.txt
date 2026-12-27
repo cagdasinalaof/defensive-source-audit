@@ -7,3 +7,7 @@ CHANGELOG.md
 CONTRIBUTING.md
 report.schema.json
 SYNTHETIC-REPORT.json
+compare_reports.py
+test_compare_reports.py
+build_release.py
+test_build_release.py

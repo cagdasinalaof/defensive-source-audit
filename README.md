@@ -38,7 +38,7 @@ It is **not** an autonomous penetration tester, vulnerability scanner, live auth
 
 ## Quick start
 
-On Linux/POSIX with Python 3.11 or newer, from the project directory (macOS CI coverage is planned for this candidate and must pass before a support claim):
+On Linux/POSIX with Python 3.11 or newer, from the project directory (macOS verification requires a permitted source directory, not macOS's default /private-backed temporary root; CI support is claimed only after actual test success):
 
 ```bash
 python audit.py --root /path/to/your/authorised/source --file app.py --file requirements.txt
@@ -122,7 +122,7 @@ The [JSON Schema](report.schema.json) checks report structure and redaction fiel
 
 ## Verified test evidence
 
-The v0.4 candidate adds a standard public-repository macOS-15/Python 3.13 job; macOS support is not claimed until it runs successfully. Standard public runner pricing is documented in [GitHub's runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
+The v0.4 candidate adds a standard public-repository macOS-15/Python 3.13 job; The first macOS main run failed because the test fixture's system temporary root was under the intentionally excluded private directory; the test fixtures now use a canonical workspace-local temporary directory. The production exclusion policy is unchanged. macOS support remains unverified until the new CI run succeeds. Standard public runner pricing is documented in [GitHub's runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
 
 - **82 isolated unit tests** passed locally for the v0.4.0 candidate (63 retained, 19 additional).
 - **v0.3.0: 3 successful GitHub Actions matrix jobs** on Python 3.11, 3.12 and 3.13 in the [verified main CI run](https://github.com/cagdasinalaof/defensive-source-audit/actions/runs/52099624424).

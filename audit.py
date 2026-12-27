@@ -13,7 +13,7 @@ import unicodedata
 from pathlib import PurePosixPath
 from typing import Any
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 MAX_FILE = 512 * 1024
 MAX_TOTAL = 4 * 1024 * 1024
 MAX_FILES = 100
@@ -46,8 +46,16 @@ YAML_PLAIN = re.compile(
     r"^[ \t]{0,64}" + LITERAL_KEY + r"[ \t]{0,32}:[ \t]{1,32}([A-Za-z0-9_./+~-]{8,512})(?:[ \t]{0,32}(?:#.*)?$)")
 FLAG_PLAIN = re.compile(
     r"(?<![A-Za-z0-9_-])--([A-Za-z_][A-Za-z0-9_-]{0,79})[ \t]{0,16}=[ \t]{0,16}([A-Za-z0-9_./+~-]{8,512})(?=$|[ \t\"'])")
-CREDENTIAL_SUFFIXES = ("apikey", "accesstoken", "secretkey", "password", "passwd",
-                       "clientsecret", "authtoken", "privatekey", "refreshtoken")
+# Explicit credential-name families only; generic "key"/"token" suffixes
+# would match unrelated metadata. Exact generic names are separately listed.
+CREDENTIAL_SUFFIXES = ("apikey", "apitoken", "apisecret", "accesstoken", "secretkey",
+                       "secretaccesskey", "accesskeyid", "password", "passwd",
+                       "clientsecret", "authtoken", "privatekey", "refreshtoken",
+                       "bearertoken", "consumersecret", "signingkey", "dbpass", "databasepass")
+CREDENTIAL_EXACT = {"token", "secret", "passphrase", "accesskey"}
+COMPOSE_ENV = re.compile(
+    r"^[ \t]{0,64}-[ \t]{1,32}([\"']?)([A-Za-z_][A-Za-z0-9_]{0,79})="
+    r"([A-Za-z0-9_./+~-]{8,512})\1(?:[ \t]{0,32}(?:#.*)?$)")
 UNSUPPORTED_MANIFESTS = {"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml",
                          "pnpm-lock.yml", "uv.lock", "poetry.lock", "pdm.lock",
                          "pipfile.lock", "pipfile", "yarn.lock", "requirements.lock",
@@ -69,6 +77,13 @@ CASE_CONTRACT = {
 class ScopeError(Exception):
     """Public, fixed reason only; never include an untrusted filename/content."""
 
+
+class SelectionError(ScopeError):
+    def __init__(self, line: int, detail: str):
+        super().__init__("invalid_selection_file")
+        self.line = line
+        self.detail = detail
+
 def excluded_component(part: str) -> bool:
     low = part.lower()
     return (part.startswith(".") or low in DENIED_PARTS or
@@ -78,6 +93,15 @@ def unsupported_manifest(base: str) -> bool:
     return (base in UNSUPPORTED_MANIFESTS or
             base.startswith("constraints") and base.endswith((".txt", ".in", ".lock")) or
             base.startswith("requirements") and base.endswith((".in", ".lock")))
+
+def requirement_manifest(name: str) -> bool:
+    parts = PurePosixPath(name.lower()).parts
+    base = parts[-1]
+    return base.endswith(".txt") and (
+        base.startswith("requirements") or
+        re.search(r"(?:^|[-_.])requirements(?:[-_.]|$)", base) is not None or
+        "requirements" in parts[:-1])
+
 
 def checked_parts(name: str) -> tuple[str, ...]:
     if not isinstance(name, str) or not name or len(name) > 180 or "\\" in name:
@@ -92,7 +116,10 @@ def checked_parts(name: str) -> tuple[str, ...]:
         if excluded_component(part):
             raise ScopeError("excluded_path")
     final = PurePosixPath(name)
-    if unsupported_manifest(final.name.lower()):
+    if unsupported_manifest(final.name.lower()) or (
+            ("requirements" in tuple(x.lower() for x in p[:-1]) or
+             re.search(r"(?:^|[-_.])requirements(?:[-_.]|$)", final.name.lower()))
+            and final.suffix.lower() in {".in", ".lock"}):
         raise ScopeError("unsupported_manifest_type")
     if final.suffix.lower() not in SOURCE_SUFFIXES:
         raise ScopeError("unsupported_file_type")
@@ -181,7 +208,8 @@ def placeholder(value: str) -> bool:
     return cleaned in PLACEHOLDERS or cleaned.startswith(("example_", "dummy_", "fixture_"))
 
 def credential_named(key: str) -> bool:
-    return re.sub(r"[_-]", "", key).casefold().endswith(CREDENTIAL_SUFFIXES)
+    normalized = re.sub(r"[_-]", "", key).casefold()
+    return normalized in CREDENTIAL_EXACT or normalized.endswith(CREDENTIAL_SUFFIXES)
 
 def named_literal_findings(line: str, yaml: bool, stats: dict | None) -> bool:
     found = False
@@ -206,6 +234,9 @@ def named_literal_findings(line: str, yaml: bool, stats: dict | None) -> bool:
         match = YAML_PLAIN.match(line)
         if match and credential_named(match.group(1)):
             consider(match.group(2))
+        env = COMPOSE_ENV.match(line)
+        if env and credential_named(env.group(2)):
+            consider(env.group(3))
     return found
 
 def indicators(content: str, file_index: int, limit: int | None = None, *,
@@ -344,7 +375,7 @@ def inventory(name: str, content: str, index: int, limit: int | None = None) -> 
             items.append(item)
     rejected = 0
     is_manifest = (base == "package.json" or base == "pyproject.toml"
-                   or (base.startswith("requirements") and base.endswith(".txt")))
+                   or requirement_manifest(name))
     if not is_manifest:
         return items, rejected, False
     def req_list(entries, section):
@@ -361,8 +392,8 @@ def inventory(name: str, content: str, index: int, limit: int | None = None) -> 
                     keep(item)
             except ScopeError:
                 rejected += 1
-    if base.startswith("requirements"):
-        req_list(content.splitlines(), "requirements")
+    if requirement_manifest(name):
+        req_list(content.split("\n"), "requirements")
     elif base == "package.json":
         doc = strict_json(content)
         if not isinstance(doc, dict):
@@ -525,15 +556,22 @@ def load_selection(root: str, selection: str) -> list[str]:
     finally:
         os.close(rfd)
     names: list[str] = []
-    for raw in content.split("\n"):
+    seen = set()
+    for line_no, raw in enumerate(content.split("\n"), 1):
         line=raw.removesuffix("\r").strip()
         if not line or line.startswith("#"):
             continue
-        checked_parts(line)
+        try:
+            checked_parts(line)
+        except ScopeError as exc:
+            raise SelectionError(line_no, exc.args[0]) from None
         if len(names) >= MAX_FILES:
-            raise ScopeError("invalid_selection_file")
+            raise SelectionError(line_no, "selection_count_limit")
+        if line in seen or line == selection:
+            raise SelectionError(line_no, "duplicate_or_self_reference")
+        seen.add(line)
         names.append(line)
-    if not names or len(names) != len(set(names)) or selection in names:
+    if not names:
         raise ScopeError("invalid_selection_file")
     return names
 
@@ -548,6 +586,9 @@ def render_report(report: dict[str, Any], fmt: str) -> str:
         return (("# " if top else "## ") + label) if markdown else label.upper()
     def bullet(line: str) -> str:
         return ("- " if markdown else "  ") + line
+    def literal(value: str) -> str:
+        # Inputs here are fixed rule/reason IDs or validated package identifiers.
+        return "`" + value + "`" if markdown else value
     status = report["status"]
     label = {"no_indicator_within_scope":"No indicator within scope",
              "review_required":"Review required",
@@ -567,22 +608,25 @@ def render_report(report: dict[str, Any], fmt: str) -> str:
         if not report["indicators"] and not report["python_static_findings"]:
             out.append(bullet("No emitted findings within the reviewed scope."))
         for row in report["indicators"]:
-            out.append(bullet(f"File {row['file_index']}, line {row['line']}: {row['indicator']} — potential, value [REDACTED]"))
+            out.append(bullet(f"File {row['file_index']}, line {row['line']}: {literal(row['indicator'])} — potential, value {literal('[REDACTED]')}"))
         for row in report["python_static_findings"]:
-            out.append(bullet(f"File {row['file_index']}, line {row['line']}: {row['rule']} — potential {row['severity']}, value [REDACTED]"))
+            out.append(bullet(f"File {row['file_index']}, line {row['line']}: {literal(row['rule'])} — potential {row['severity']}, value {literal('[REDACTED]')}"))
         out.extend(["", heading("Dependency inventory")])
         if not report["dependency_inventory"]:
             out.append(bullet("No emitted dependency entries."))
         for row in report["dependency_inventory"]:
             pin="exact pin" if row["exact_pin"] else "not exact-pinned"
-            out.append(bullet(f"File {row['file_index']}: {row['ecosystem']} / {row['section']} / {row['name']} — {pin}"))
+            out.append(bullet(f"File {row['file_index']}: {literal(row['ecosystem'])} / {literal(row['section'])} / {literal(row['name'])} — {pin}"))
     out.extend(["", heading("Warnings")])
     if not report["warnings"]:
         out.append(bullet("No emitted warnings."))
     for row in report["warnings"]:
         where=f"File {row['file_index']}: " if "file_index" in row else ""
         count=f" (count {row['count']})" if "count" in row else ""
-        out.append(bullet(where+row["reason"]+count))
+        detail=(f" (selection line {row['selection_line']}: {literal(row['detail'])})"
+                if "selection_line" in row else
+                f" ({literal(row['detail'])})" if "detail" in row else "")
+        out.append(bullet(where+literal(row["reason"])+count+detail))
     out.extend(["",heading("Limits and privacy"),
                 bullet("Only explicit local source selections. No paths or matched values in this report."),
                 bullet("A clean result is not a security guarantee. Keep package metadata private until reviewed."),
@@ -609,17 +653,29 @@ def main() -> int:
             try:
                 names = load_selection(args.root, args.file_list)
                 report = audit(args.root, names)
-            except ScopeError:
+            except SelectionError as exc:
                 report = audit(args.root, [])
-                report["warnings"] = [{"reason": "invalid_selection_file"}]
+                report["warnings"] = [{"reason": "invalid_selection_file", "selection_line": exc.line, "detail": exc.detail}]
+            except ScopeError as exc:
+                report = audit(args.root, [])
+                report["warnings"] = [{"reason": "invalid_selection_file", "detail": exc.args[0]}]
         else:
             report = audit(args.root, args.file)
     except Exception:
         # Report a fixed diagnostic only: exceptions can contain sensitive input.
-        print(render_report({"schema": "defensive-source-audit/1", "tool_version": VERSION,
-                          "status": "incomplete", "warnings": [{"reason": "internal_error"}]}, args.format))
+        report = {"schema": "defensive-source-audit/1", "tool_version": VERSION,
+                  "status": "incomplete", "warnings": [{"reason": "internal_error"}]}
+    try:
+        print(render_report(report, args.format), flush=True)
+    except (OSError, UnicodeError):
+        # A partial output is never a successful report.
+        try:
+            print("Report output unavailable.", file=sys.stderr)
+        except OSError:
+            pass
         return 3
-    print(render_report(report, args.format))
+    if "file_count" not in report:
+        return 3
     return {"incomplete": 2, "review_required": 1, "no_indicator_within_scope": 0}[report["status"]]
 
 if __name__ == "__main__":

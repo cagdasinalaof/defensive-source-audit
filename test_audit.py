@@ -9,7 +9,7 @@ import audit
 class AuditTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
     def tearDown(self):
         self.tmp.cleanup()
     def file(self, name, text):
@@ -458,7 +458,7 @@ except Exception:
         with mock.patch("sys.argv",argv),contextlib.redirect_stdout(capture):
             self.assertEqual(audit.main(),2)
         result=json.loads(capture.getvalue())
-        self.assertEqual(result["warnings"],[{"reason":"invalid_selection_file"}])
+        self.assertEqual(result["warnings"],[{"reason":"invalid_selection_file","selection_line":1,"detail":"unsafe_path"}])
         self.assertEqual(result["scanned_files"],0)
         self.assertNotIn("fictional-private.py",capture.getvalue())
 
@@ -487,6 +487,63 @@ except Exception:
             names=audit.load_selection(str(self.root),"selection.txt")
             self.assertEqual(self.run_files(*names)["status"],"no_indicator_within_scope")
         self.assertEqual(before,(source.read_bytes(),listing.read_bytes()))
+
+    def test_common_credential_name_variants_redacted(self):
+        fake = "artificial-literal-890"
+        names = ("API_TOKEN", "AWS_SECRET_ACCESS_KEY", "db_pass", "apiSecret",
+                 "access_key_id", "consumer_secret", "token", "passphrase")
+        for name in names:
+            with self.subTest(name=name):
+                found = audit.indicators(f'{name} = "{fake}"',1)
+                self.assertEqual([r["indicator"] for r in found],["credential_named_literal"])
+                self.assertNotIn(fake,json.dumps(found))
+
+    def test_credential_variants_negative_controls(self):
+        for name in ("monkey", "token_count", "design_key", "page_token",
+                     "keyword", "secret_label", "count", "password_length"):
+            self.assertFalse(audit.indicators(f'{name} = "ordinary-fictional-value"',1))
+
+    def test_compose_environment_list_literals_and_negatives(self):
+        for line in ("  - API_TOKEN=artificial-literal-890", '  - "AWS_SECRET_ACCESS_KEY=artificial-literal-890"'):
+            found=audit.indicators(line,1,yaml=True)
+            self.assertEqual(len(found),1)
+            self.assertNotIn("artificial-literal-890",json.dumps(found))
+        for line in ("  - API_TOKEN=${FROM_ENV}", "  - API_TOKEN", "  - page_token=ordinary-fictional-value",
+                     "  - API_TOKEN=fixture_demo"):
+            self.assertFalse(audit.indicators(line,1,yaml=True))
+        self.assertFalse(audit.indicators("  - API_TOKEN=artificial-literal-890",1,yaml=False))
+
+    def test_requirement_filename_and_directory_variants(self):
+        for name in ("dev-requirements.txt", "requirements/base.txt", "requirements/prod.txt"):
+            self.file(name,"example-package==1.2.3\n")
+            r=self.run_files(name)
+            self.assertEqual(r["manifests_scanned"],1)
+            self.assertEqual(len(r["dependency_inventory"]),1)
+            self.assertFalse(r["warnings"])
+        self.file("requirements/base.in","example-package==1.2.3")
+        self.assertEqual(self.run_files("requirements/base.in")["status"],"incomplete")
+
+    def test_file_list_diagnostic_line_and_encoding(self):
+        import contextlib
+        from io import StringIO
+        for blob, expected in ((b"# comment\n\n../fictional-private.py",{"selection_line":3,"detail":"unsafe_path"}),
+                               (b"\xff",{"detail":"non_utf8_file"})):
+            (self.root/"selection.txt").write_bytes(blob)
+            capture=StringIO()
+            argv=["audit.py","--root",str(self.root),"--file-list","selection.txt"]
+            with mock.patch("sys.argv",argv),contextlib.redirect_stdout(capture):
+                self.assertEqual(audit.main(),2)
+            warning=json.loads(capture.getvalue())["warnings"][0]
+            self.assertEqual(warning,{"reason":"invalid_selection_file",**expected})
+            self.assertNotIn("fictional-private.py",capture.getvalue())
+
+    def test_report_output_failure_is_not_success(self):
+        import contextlib
+        from io import StringIO
+        self.file("app.py","print('synthetic')")
+        argv=["audit.py","--root",str(self.root),"--file","app.py"]
+        with mock.patch("sys.argv",argv), mock.patch("builtins.print",side_effect=OSError("private-path-error")):
+            self.assertEqual(audit.main(),3)
 
     def test_published_source_self_audit_reproducible(self):
         root=str(Path(__file__).resolve().parent)

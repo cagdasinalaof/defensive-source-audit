@@ -1,25 +1,26 @@
-# Defensive Source Audit 0.3.0
+# Defensive Source Audit 0.4.0
 
 Status: Review required
 
 ## Coverage
-- Files scanned: 8 / 8
-- Python files reviewed: 2
+- Files scanned: 12 / 12
+- Python files reviewed: 6
 - Manifest files inventoried: 0
-- Potential credential indicators: 8
+- Potential credential indicators: 9
 - Potential Python syntax findings: 0
 - Dependency inventory entries: 0
 - Recognised placeholder literals suppressed: 2
 
 ## Potential findings
-- File 2, line 47: private_key_marker — potential, value [REDACTED]
-- File 2, line 256: credential_named_literal — potential, value [REDACTED]
-- File 2, line 257: credential_named_literal — potential, value [REDACTED]
-- File 2, line 298: credential_named_literal — potential, value [REDACTED]
-- File 2, line 306: credential_named_literal — potential, value [REDACTED]
-- File 2, line 337: credential_named_literal — potential, value [REDACTED]
-- File 2, line 424: credential_named_literal — potential, value [REDACTED]
-- File 2, line 476: credential_named_literal — potential, value [REDACTED]
+- File 2, line 47: `private_key_marker` — potential, value `[REDACTED]`
+- File 2, line 256: `credential_named_literal` — potential, value `[REDACTED]`
+- File 2, line 257: `credential_named_literal` — potential, value `[REDACTED]`
+- File 2, line 298: `credential_named_literal` — potential, value `[REDACTED]`
+- File 2, line 306: `credential_named_literal` — potential, value `[REDACTED]`
+- File 2, line 337: `credential_named_literal` — potential, value `[REDACTED]`
+- File 2, line 424: `credential_named_literal` — potential, value `[REDACTED]`
+- File 2, line 476: `credential_named_literal` — potential, value `[REDACTED]`
+- File 10, line 19: `credential_named_literal` — potential, value `[REDACTED]`
 
 ## Dependency inventory
 - No emitted dependency entries.

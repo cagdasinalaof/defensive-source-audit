@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.2.1
+
+- Restore potential credential detection after unrelated typed function parameters and recognise dash-prefixed quoted and simple unquoted configuration literals.
+- Separate bounded key and value matching; avoid misattributing unrelated defaults to a typed credential parameter.
+- Preserve the original exclusions when selecting explicit root components and report unsupported constraints, input/setup/environment manifests and Hatch configuration.
+- Seven targeted regression tests; all 52 local synthetic tests passed. The existing v0.2.0 release and its verified CI evidence are unchanged.
+
 ## v0.2.0
 
 - Add Python syntax-only review for potential dynamic execution, unsafe deserialisation, enabled shell, disabled TLS verification and silent broad exception patterns.

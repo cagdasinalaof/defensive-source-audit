@@ -13,7 +13,7 @@ import unicodedata
 from pathlib import PurePosixPath
 from typing import Any
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 MAX_FILE = 512 * 1024
 MAX_TOTAL = 4 * 1024 * 1024
 MAX_FILES = 100
@@ -34,17 +34,23 @@ PLACEHOLDERS = {"example", "placeholder", "changeme", "dummy", "test",
                 "your_api_key", "your_token", "your_password", "not-a-secret",
                 "none", "null", "redacted"}
 # Original, intentionally coarse indicators, not an upstream detector/rule copy.
-LITERAL_KEY = r"(?<![A-Za-z0-9_-])[\"']?([A-Za-z_][A-Za-z0-9_-]{0,79})[\"']?"
-ASSIGN = re.compile(
-    LITERAL_KEY + r"[ \t]{0,64}(?::[ \t]{0,32}[A-Za-z_][A-Za-z0-9_.\[\], |]{0,63}[ \t]{0,32}=|[:=])"
-    + r"[ \t]{0,64}([\"'])([^\"'\r\n]{8,512})\2")
+# Separate bounded key recognition from value recognition. This prevents a
+# non-credential annotation from consuming a later credential default.
+LITERAL_KEY = r"(?<![A-Za-z0-9_-])[\"']?(?:--)?([A-Za-z_][A-Za-z0-9_-]{0,79})[\"']?"
+KEY_CANDIDATE = re.compile(LITERAL_KEY)
+ASSIGN_VALUE = re.compile(
+    r"[ \t]{0,64}(?::[ \t]{0,32}[A-Za-z_][A-Za-z0-9_. |]{0,63}(?:\[[A-Za-z0-9_., |\[\]]{1,63}\])?[ \t]{0,32}=|[:=])"
+    r"[ \t]{0,64}([\"'])([^\"'\r\n]{8,512})\1")
 YAML_PLAIN = re.compile(
     r"^[ \t]{0,64}" + LITERAL_KEY + r"[ \t]{0,32}:[ \t]{1,32}([A-Za-z0-9_./+~-]{8,512})(?:[ \t]{0,32}(?:#.*)?$)")
+FLAG_PLAIN = re.compile(
+    r"(?<![A-Za-z0-9_-])--([A-Za-z_][A-Za-z0-9_-]{0,79})[ \t]{0,16}=[ \t]{0,16}([A-Za-z0-9_./+~-]{8,512})(?=$|[ \t\"'])")
 CREDENTIAL_SUFFIXES = ("apikey", "accesstoken", "secretkey", "password", "passwd",
                        "clientsecret", "authtoken", "privatekey", "refreshtoken")
 UNSUPPORTED_MANIFESTS = {"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml",
                          "pnpm-lock.yml", "uv.lock", "poetry.lock", "pdm.lock",
-                         "pipfile.lock", "pipfile", "yarn.lock", "requirements.lock"}
+                         "pipfile.lock", "pipfile", "yarn.lock", "requirements.lock",
+                         "setup.cfg", "environment.yml", "environment.yaml", "conda-lock.yml", "conda-lock.yaml"}
 PRIVATE_KEY = re.compile(r"-----BEGIN (?:[A-Z0-9 ]{0,40} )?PRIVATE KEY-----")
 TOKEN_SHAPE = re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{25,}|"
                          r"sk-[A-Za-z0-9_-]{24,}|hf_[A-Za-z0-9]{20,})\b")
@@ -62,6 +68,16 @@ CASE_CONTRACT = {
 class ScopeError(Exception):
     """Public, fixed reason only; never include an untrusted filename/content."""
 
+def excluded_component(part: str) -> bool:
+    low = part.lower()
+    return (part.startswith(".") or low in DENIED_PARTS or
+            any(word in low for word in ("credential", "secret", "privatekey", "private_key")))
+
+def unsupported_manifest(base: str) -> bool:
+    return (base in UNSUPPORTED_MANIFESTS or
+            base.startswith("constraints") and base.endswith((".txt", ".in", ".lock")) or
+            base.startswith("requirements") and base.endswith((".in", ".lock")))
+
 def checked_parts(name: str) -> tuple[str, ...]:
     if not isinstance(name, str) or not name or len(name) > 180 or "\\" in name:
         raise ScopeError("unsafe_path")
@@ -70,15 +86,12 @@ def checked_parts(name: str) -> tuple[str, ...]:
     if any(not part or part in {".", ".."} for part in p):
         raise ScopeError("unsafe_path")
     for part in p:
-        low = part.lower()
         if not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", part):
             raise ScopeError("unsafe_path")
-        if part.startswith(".") or low in DENIED_PARTS or low.startswith(".env"):
-            raise ScopeError("excluded_path")
-        if any(word in low for word in ("credential", "secret", "privatekey", "private_key")):
+        if excluded_component(part):
             raise ScopeError("excluded_path")
     final = PurePosixPath(name)
-    if final.name.lower() in UNSUPPORTED_MANIFESTS:
+    if unsupported_manifest(final.name.lower()):
         raise ScopeError("unsupported_manifest_type")
     if final.suffix.lower() not in SOURCE_SUFFIXES:
         raise ScopeError("unsupported_file_type")
@@ -93,6 +106,12 @@ def open_root(path: str) -> int:
     parts = path.split("/")
     if ".." in parts:
         raise ScopeError("unsafe_root")
+    try:
+        ancestors = [] if path.startswith("/") else os.getcwd().split("/")
+        if any(excluded_component(part) for part in [*ancestors, *parts] if part not in {"", "."}):
+            raise ScopeError("excluded_root")
+    except OSError:
+        raise ScopeError("root_unavailable") from None
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     fd = None
     try:
@@ -165,23 +184,27 @@ def credential_named(key: str) -> bool:
 
 def named_literal_findings(line: str, yaml: bool, stats: dict | None) -> bool:
     found = False
-    values = ((m.group(1), m.group(3)) for m in ASSIGN.finditer(line))
-    for key, value in values:
-        if not credential_named(key):
-            continue
+    def consider(value: str) -> None:
+        nonlocal found
         if placeholder(value):
             if stats is not None:
                 stats["placeholder_literal_suppressed"] += 1
         else:
             found = True
+    # Non-credential tokens never advance past a later candidate key.
+    for key in KEY_CANDIDATE.finditer(line):
+        if credential_named(key.group(1)):
+            value = ASSIGN_VALUE.match(line, key.end())
+            if value:
+                consider(value.group(2))
+    # Simple unquoted shell-style configuration literals, never evaluate them.
+    for match in FLAG_PLAIN.finditer(line):
+        if credential_named(match.group(1)):
+            consider(match.group(2))
     if yaml:
         match = YAML_PLAIN.match(line)
         if match and credential_named(match.group(1)):
-            if placeholder(match.group(2)):
-                if stats is not None:
-                    stats["placeholder_literal_suppressed"] += 1
-            else:
-                found = True
+            consider(match.group(2))
     return found
 
 def indicators(content: str, file_index: int, limit: int | None = None, *,
@@ -391,7 +414,7 @@ def inventory(name: str, content: str, index: int, limit: int | None = None) -> 
         dynamic = project.get("dynamic", [])
         if "dependency-groups" in doc:
             rejected += 1
-        if not isinstance(tool, dict) or any(k in tool for k in ("poetry", "pdm", "uv")):
+        if not isinstance(tool, dict) or any(k in tool for k in ("poetry", "pdm", "uv", "hatch")):
             rejected += 1  # not silently treat non-PEP-621 manifests as complete
         if not isinstance(dynamic, list) or any(x in ("dependencies", "optional-dependencies") for x in dynamic):
             rejected += 1

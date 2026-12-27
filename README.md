@@ -28,7 +28,7 @@ It is **not** an autonomous penetration tester, vulnerability scanner, live auth
 | Area | Implemented now | Deliberate boundary |
 |---|---|---|
 | Source scope | Explicit relative files under an authorised local root; descriptor-based POSIX reads; rejects links, hidden/private paths, invalid text and oversized files | No recursive discovery, URLs or remote scanners |
-| Potential secrets | Heuristic indicators for credential-like names, prefixes/camelCase, common quoted assignments, annotations, dict/JS forms, limited YAML literals, selected token shapes and private-key header markers; numbered file and LF line; matched values redacted | False positives and false negatives are expected; no history, encoded secret or complete secret-detection coverage; not a verified leak |
+| Potential secrets | Heuristic indicators for credential-like names, prefixes/camelCase, common quoted assignments, annotations, dict/JS forms, limited YAML literals, dash-prefixed configuration literals, selected token shapes and private-key header markers; numbered file and LF line; matched values redacted | False positives and false negatives are expected; no history, encoded secret or complete secret-detection coverage; not a verified leak |
 | Python syntax review | Literal dynamic-execution, deserialisation, enabled-shell, disabled-TLS and silent broad-exception patterns | Syntax only; no alias resolution, imports, data flow, execution or proof of exploitability |
 | Dependency inventory | Simple requirements files, PEP 621 pyproject.toml and package.json; exact pin status | No package installation, vulnerability feed, transitive resolution or auto-remediation |
 | Data handling | Offline spreadsheet-cell escaping helper | Does not read or modify production spreadsheets |
@@ -47,7 +47,7 @@ Only the explicit files are read. Standard-library-only runtime; no package inst
 
 ## Review scope and resource bounds
 
-The root must be a trusted local directory selected by the reviewer. Explicit absolute root components are opened from the filesystem root with no-follow directory handles; relative roots begin from the trusted current working directory. Root components containing parent traversal or symlinks are rejected. Each selected descendant uses the same POSIX descriptor-relative no-follow traversal. A selected file must be a single, regular file. Before and after each read, device, inode, size, modification/change timestamps and link status must match; a mismatch is incomplete, not success. This is not a sandbox for hostile filesystem owners or a system-wide file monitor.
+The root must be a trusted local directory selected by the reviewer. Explicit absolute root components are opened from the filesystem root with no-follow directory handles; relative roots begin from the trusted current working directory. Root components containing parent traversal or symlinks are rejected. The same excluded-name policy applies to explicit root components and to the trusted current working directory ancestors when a relative root is supplied; hidden directories and sensitive categories (including credentials, logs, data and backups) are deliberately refused. Each selected descendant uses the same POSIX descriptor-relative no-follow traversal. A selected file must be a single, regular file. Before and after each read, device, inode, size, modification/change timestamps and link status must match; a mismatch is incomplete, not success. This is not a sandbox for hostile filesystem owners or a system-wide file monitor.
 
 | Limit | Behaviour |
 |---|---|
@@ -66,10 +66,10 @@ This tool intentionally supports only a subset of manifest formats. An unresolve
 | Manifest | Supported inventory | Not supported |
 |---|---|---|
 | requirements*.txt | Package names, optional simple extras, simple numeric version comparisons joined by comma, blank lines and full-line comments | Environment markers, inline comments, direct/URL/path references, pip flags, recursively included files, hashes |
-| pyproject.toml | PEP 621 project dependencies, optional dependencies, build-system requirements with the same restricted requirement grammar | Dynamic dependencies, dependency-groups, Poetry/PDM/uv-specific definitions, dependency resolution |
+| pyproject.toml | PEP 621 project dependencies, optional dependencies, build-system requirements with the same restricted requirement grammar | Dynamic dependencies, dependency-groups, Poetry/PDM/uv/Hatch-specific definitions, dependency resolution |
 | package.json | dependencies, devDependencies, optionalDependencies, peerDependencies; simple versions, basic single-prefix ranges and limited tags (latest/next/beta/alpha), whitespace-separated terms | npm aliases, URL/git/path/workspace references, overrides, resolutions, workspaces, bundle/pnpm configuration, arbitrary tags and unsupported range syntax |
 
-Explicitly selected common lockfiles are refused as unsupported_manifest_type. Hashes and resolved lockfile information are not supported: an exact pin does not imply a verified content hash. Only the package name, ecosystem, section, file index and exact-pin boolean are emitted. No version strings, arbitrary constraints, URL or source paths are emitted. Package names are public-facing metadata when safe to share; they may still disclose private project details. This tool does not establish whether a pin is secure, whether an entry is installed, or which transitive versions resolve.
+Explicitly selected common lockfiles, constraints files, requirements input files, setup.cfg and environment manifests are refused as unsupported_manifest_type. Local setup.py is source-reviewed only, never executed or treated as a dependency manifest. Hashes and resolved lockfile information are not supported: an exact pin does not imply a verified content hash. Only the package name, ecosystem, section, file index and exact-pin boolean are emitted. No version strings, arbitrary constraints, URL or source paths are emitted. Package names are public-facing metadata when safe to share; they may still disclose private project details. This tool does not establish whether a pin is secure, whether an entry is installed, or which transitive versions resolve.
 
 ## Report schema and ordering
 
@@ -82,7 +82,7 @@ The JSON format is identified by `schema: defensive-source-audit/1` and `tool_ve
 
 | Warning category | Representative codes |
 |---|---|
-| File scope or stability | invalid_file_list, unsafe_path, unsafe_root, excluded_path, unsupported_file_type, unsupported_manifest_type, root_unavailable, secure_file_open_unavailable, not_single_regular_file, size_limit, file_unavailable_or_link, file_changed_during_read |
+| File scope or stability | invalid_file_list, unsafe_path, unsafe_root, excluded_root, excluded_path, unsupported_file_type, unsupported_manifest_type, root_unavailable, secure_file_open_unavailable, not_single_regular_file, size_limit, file_unavailable_or_link, file_changed_during_read |
 | Content decoding | binary_file, non_utf8_file, line_length_limit |
 | Collection / Python syntax | indicator_output_limit, python_static_output_limit, inventory_output_limit, python_syntax_node_limit, python_syntax_review_unavailable |
 | Internal CLI error | internal_error (fixed minimal JSON diagnostic; no exception text) |
@@ -94,9 +94,10 @@ The exact [JSON Schema](report.schema.json) accompanies the report. An [actual s
 
 ## Verified test evidence
 
-- **45 isolated unit tests** passed locally in Python 3.12 for v0.2.0.
+- **52 isolated unit tests** passed locally in Python 3.12 for v0.2.1 (45 retained, seven new regression tests).
+- **v0.2.0: 3 successful GitHub Actions matrix jobs** on Python 3.11, 3.12 and 3.13 in the [verified main CI run](https://github.com/cagdasinalaof/defensive-source-audit/actions/runs/52096939635).
 - **v0.1.0: 3 successful GitHub Actions matrix jobs** on Python 3.11, 3.12 and 3.13 in the [first published CI run](https://github.com/cagdasinalaof/defensive-source-audit/actions/runs/52093139879). The current workflow badge links to GitHub’s latest test runs; the initial workflow ran successfully with a Node runtime deprecation notice from its pinned official actions.
-- Tested: scope rejection, link/file safety, redaction, direct dependency inventory, malformed input, bounded output, spreadsheet helper, recorded permission fixtures, forbidden network primitives, Python pattern detection and redaction, syntax and AST bounds, safe literal options and exception-handling fixtures, bounded output allocation, long lines, file identity change, unsupported grammar deterministic repeated output, additional credential syntax, suppression, lockfiles, root path validation, LF numbering, CLI statuses and golden output.
+- Tested: scope rejection, link/file safety, redaction, direct dependency inventory, malformed input, bounded output, spreadsheet helper, recorded permission fixtures, forbidden network primitives, Python pattern detection and redaction, syntax and AST bounds, safe literal options and exception-handling fixtures, bounded output allocation, long lines, file identity change, unsupported grammar, deterministic repeated output, additional credential syntax, suppression, lockfiles, root path validation, LF numbering, CLI statuses, golden output, typed-parameter recall and unrelated-default controls, dash-prefixed literals, root-deny consistency, unsupported manifest filenames and Hatch configuration.
 
 Run the tests yourself:
 
@@ -113,7 +114,7 @@ A temporary test directory contained a fictional app.py with one deliberately ar
 ```json
 {
   "schema": "defensive-source-audit/1",
-  "tool_version": "0.2.0",
+  "tool_version": "0.2.1",
   "scope": "explicit-local-source-files-only",
   "file_count": 2,
   "scanned_files": 2,
@@ -182,6 +183,6 @@ Metadata/manifests checked 27 December 2026. Repository-wide supply-chain safety
 
 ## Release, attribution and contribution
 
-Original code by **Çağdaş İNAL**, under [MIT licence](LICENSE). Version 0.2.0 adds Python syntax-only review. It builds on v0.1.0. Independent AI-assisted design/source reviews from Gemini and Claude informed the stricter bounds, reporting, manifest handling and documentation; neither reviewer executed the test suite. The local tests and linked CI runs supply separate test evidence. The [security policy](SECURITY.md) explains responsible private reporting. The [citation file](CITATION.cff) enables standard software citation without inventing a DOI.
+Original code by **Çağdaş İNAL**, under [MIT licence](LICENSE). Version 0.2.1 fixes two confirmed literal-recall regressions in v0.2.0 and makes root and unsupported-manifest handling more conservative. It preserves the previous release’s Python syntax-only review and documented boundaries. Independent AI-assisted design/source reviews from Gemini and Claude informed the stricter bounds, reporting, manifest handling and documentation; neither reviewer executed the test suite. The local tests and linked CI runs supply separate test evidence. The [security policy](SECURITY.md) explains responsible private reporting. The [citation file](CITATION.cff) enables standard software citation without inventing a DOI.
 
 Use only on source you are authorised to review. [Contribution guidance](CONTRIBUTING.md) explains the scope. Contributions that improve offline data handling, clear diagnostics, tests and documentation are welcome. SARIF, CVE database integration, platform expansion and deeper semantic analysis are not implemented. Do not submit suspected secret values or private project data in public issues.

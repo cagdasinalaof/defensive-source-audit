@@ -340,5 +340,55 @@ except Exception:
         fixture = Path(__file__).with_name("SYNTHETIC-REPORT.json").read_text(encoding="utf-8")
         self.assertEqual(json.dumps(actual, ensure_ascii=False, indent=2)+"\n", fixture)
 
+    def test_credential_after_unrelated_typed_parameter(self):
+        value = "illustrative-fixture-only"
+        source = f"def f(name: str, api_key = '{value}'): pass"
+        self.file("case.py", source)
+        r = self.run_files("case.py")
+        self.assertEqual(r["indicators"][0]["indicator"],"credential_named_literal")
+        self.assertNotIn(value,json.dumps(r))
+
+    def test_credential_annotation_does_not_claim_unrelated_default(self):
+        source = "def f(api_key: str, note = 'ordinary-fictional-value'): pass"
+        self.file("case.py",source)
+        self.assertFalse(self.run_files("case.py")["indicators"])
+
+    def test_dash_prefixed_configuration_literals(self):
+        value = "illustrative-fixture-only"
+        self.file("case.txt", f"--api-key='{value}'\n--client-secret={value}\n--public-key={value}\n")
+        r=self.run_files("case.txt")
+        self.assertEqual([x["line"] for x in r["indicators"]],[1,2])
+        self.assertNotIn(value,json.dumps(r))
+
+    def test_dash_prefixed_placeholders_and_variables(self):
+        self.file("case.txt","--api-key=placeholder\n--client-secret=$ENVIRONMENT\n--public-key=ordinary-fictional-value\n")
+        r=self.run_files("case.txt")
+        self.assertFalse(r["indicators"])
+        self.assertEqual(r["suppression_counts"]["placeholder_literal_suppressed"],1)
+
+    def test_explicit_root_denied_components(self):
+        self.file(".git/allowed.py","x=1")
+        self.file("credentials/nested/allowed.py","x=1")
+        for root in (self.root/".git",self.root/"credentials"/"nested"):
+            r=audit.audit(str(root),["allowed.py"])
+            self.assertEqual(r["warnings"][0]["reason"],"excluded_root")
+            self.assertEqual(r["scanned_files"],0)
+            self.assertNotIn(str(root),json.dumps(r))
+
+    def test_unsupported_inventory_filenames(self):
+        for name in ("constraints.txt","requirements-dev.in","setup.cfg","environment.yml"):
+            self.file(name,"fictional-content")
+            r=self.run_files(name)
+            self.assertEqual(r["warnings"][0]["reason"],"unsupported_manifest_type")
+            self.assertEqual(r["scanned_files"],0)
+
+    def test_hatch_dependency_inventory_incomplete(self):
+        self.file("pyproject.toml",'[project]\ndependencies=["sample==1.2.3"]\n[tool.hatch.envs.default]\ndependencies=["fictional-tool"]\n')
+        r=self.run_files("pyproject.toml")
+        self.assertEqual(r["status"],"incomplete")
+        self.assertEqual(r["warnings"][0]["reason"],"manifest_unresolved_entries")
+        self.assertNotIn("fictional-tool",json.dumps(r))
+        self.assertEqual(len(r["dependency_inventory"]),1)
+
 if __name__ == "__main__":
     unittest.main()

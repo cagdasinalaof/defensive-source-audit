@@ -6,6 +6,6 @@ authors:
   - family-names: "İNAL"
     given-names: "Çağdaş"
     orcid: "https://orcid.org/0009-0006-2721-8749"
-version: "0.2.0"
+version: "0.2.1"
 license: MIT
 repository-code: "https://github.com/cagdasinalaof/defensive-source-audit"

@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="330" viewBox="0 0 1200 330" role="img" aria-labelledby="title desc">
+<title id="title">Defensive Source Audit</title><desc id="desc">Technical navy design with gold and cyan circuit paths surrounding a shield. Local source, redacted evidence, reproducible tests.</desc>
+<defs>
+ <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#071221"/><stop offset=".65" stop-color="#122941"/><stop offset="1" stop-color="#071221"/></linearGradient>
+ <linearGradient id="gold" x2="1" y2="1"><stop stop-color="#e5ce91"/><stop offset="1" stop-color="#ad8137"/></linearGradient>
+ <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse"><path d="M40 0H0V40" fill="none" stroke="#4e889c" stroke-opacity=".09"/></pattern>
+ <radialGradient id="core"><stop stop-color="#5fa9b5" stop-opacity=".18"/><stop offset="1" stop-color="#0a1729" stop-opacity="0"/></radialGradient>
+</defs>
+<rect x="1" y="1" width="1198" height="328" rx="17" fill="url(#bg)" stroke="#b08c54" stroke-width="2"/>
+<rect x="2" y="2" width="1196" height="326" rx="17" fill="url(#grid)"/>
+<g fill="none" stroke="#3d7d91" stroke-opacity=".4" stroke-width="1.4">
+<path d="M0 52H205L235 22H630 M0 277H280L330 320H625 M632 0V50L690 108 M652 330V275L710 217"/>
+<path d="M1199 65H1068L1027 108H995 M1199 265H1068L1027 222H995 M1199 166H1072 M755 0V36L810 91 M755 330V292L810 247"/>
+</g>
+<g fill="#71c2cc"><circle cx="225" cy="32" r="3"/><circle cx="330" cy="320" r="3"/><circle cx="655" cy="275" r="3"/><circle cx="1068" cy="65" r="3"/><circle cx="1068" cy="265" r="3"/></g>
+<g fill="#dabb79" font-family="Verdana, sans-serif"><text x="48" y="55" font-size="13" letter-spacing="3.5">ÇAĞDAŞ İNAL · OPEN-SOURCE ENGINEERING</text>
+<text x="48" y="115" fill="#f1f5f3" font-size="47" font-weight="bold">Defensive Source Audit</text>
+<text x="48" y="157" font-size="20" fill="#9ed2d7" letter-spacing=".3">Read-only local inspection · Redacted evidence · Repeatable tests</text>
+<path d="M48 186H646" stroke="url(#gold)" stroke-width="2"/>
+<text x="48" y="222" fill="#bdd1d6" font-size="17">Source review without remote targets or third-party dependencies.</text>
+</g>
+<g font-family="Verdana, sans-serif" font-size="11" fill="#e5ce91" letter-spacing="1.2">
+<rect x="48" y="254" width="137" height="34" rx="4" fill="#11243a" stroke="#b08c54"/><text x="116.5" y="275" text-anchor="middle">LOCAL ONLY</text>
+<rect x="196" y="254" width="146" height="34" rx="4" fill="#11243a" stroke="#b08c54"/><text x="269" y="275" text-anchor="middle">REDUCED EXPOSURE</text>
+<rect x="353" y="254" width="135" height="34" rx="4" fill="#11243a" stroke="#b08c54"/><text x="420.5" y="275" text-anchor="middle">MIT LICENSE</text>
+</g>
+<g transform="translate(925 165)">
+<circle r="150" fill="url(#core)"/><circle r="116" fill="none" stroke="#275a6f" stroke-dasharray="2 9"/><circle r="103" fill="none" stroke="#74b8c4" stroke-opacity=".6"/>
+<circle r="92" fill="none" stroke="#cbb074" stroke-opacity=".65" stroke-dasharray="32 12 5 12"/>
+<path d="M0 -72L63 -45V5Q63 54 0 84Q-63 54 -63 5V-45Z" fill="#0c1d31" stroke="url(#gold)" stroke-width="3"/>
+<path d="M0 -54L47 -34V2Q47 39 0 64Q-47 39 -47 2V-34Z" fill="none" stroke="#5595a8" stroke-width="1.5"/>
+<path d="M-26 1L-7 21L28 -19" fill="none" stroke="#e5ce91" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+<g fill="#9cdeea"><circle r="4" cy="-103"/><circle r="3" cx="103"/><circle r="3" cy="103"/><circle r="3" cx="-103"/>
+<animateTransform attributeName="transform" type="rotate" from="0" to="360" dur="18s" repeatCount="indefinite"/>
+</g>
+</g>
+<path d="M1199 166H1072 M1199 65H1068L1027 108 M1199 265H1068L1027 222" fill="none" stroke="#d8ba75" stroke-width="2" stroke-dasharray="8 78" stroke-dashoffset="5"><animate attributeName="stroke-dashoffset" from="0" to="86" dur="4s" repeatCount="indefinite"/></path>
+</svg>

@@ -1,27 +1,170 @@
-# Defensive Source Audit — v0.1.0
+<p align="center"><img src="banner.svg" alt="Defensive Source Audit, local source review, redacted evidence and repeatable tests" width="100%"></p>
 
-Original, small, offline source-review utility for authorised local source projects. It does **not** request a URL, perform a network scan, authenticate against an application, install dependencies, read databases, retrieve credentials, or attack anything. It is not a replacement for a real security assessment.
+# Defensive Source Audit
 
-## What it does
+<p align="center">
+  <a href="https://github.com/cagdasinalaof/defensive-source-audit/actions/workflows/ci.yml"><img src="https://github.com/cagdasinalaof/defensive-source-audit/actions/workflows/ci.yml/badge.svg" alt="Offline unit tests"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-b08c54" alt="MIT licence"></a>
+  <img src="https://img.shields.io/badge/Python-3.11%2B-3d7d91" alt="Python 3.11 or newer">
+  <img src="https://img.shields.io/badge/runtime-local%20only-132e44" alt="Local-only runtime">
+</p>
 
-- Inspects only explicitly listed local UTF-8 source files.
-- Reports potential hardcoded-secret indicators by file index, line and rule, **never by value**. This is heuristic, not full secret detection.
-- Inventories direct dependencies in simple requirements files, PEP 621 pyproject.toml and package.json; notes exact pin status. Unsupported or unresolved entries cause a non-success result. No CVE database, transitive resolution or registry access.
-- Includes independent helpers and offline synthetic fixtures for spreadsheet-shaped data and recorded authorisation outcomes. These do not claim any production application was tested.
+**A focused, original, standard-library-only toolkit for authorised local source review.** It converts a carefully selected set of source files into a redacted, machine-readable review report without contacting the network or modifying the inspected source.
 
-## Use
+[Quick start](#quick-start) · [Live test evidence](#verified-test-evidence) · [Capabilities](#capabilities-and-boundaries) · [Architecture](#architecture) · [Citation](CITATION.cff)
 
-On Linux/POSIX with Python 3.11 or newer, from this project directory:
+## Why this project exists
 
-    python audit.py --root /path/to/your/authorised/source --file app.py --file requirements.txt
+Security review should make evidence visible to the owner without creating a new path for sensitive data to escape. This project starts with small, auditable building blocks: scope enforcement, potential secret detection, Python syntax-only review, dependency pin inventory and synthetic policy fixtures. Its deliberately narrow design makes it useful as an independent component of a broader defensive workflow.
 
-Output is a JSON report on stdout. Files are numbered from 1 in the order listed; the report intentionally omits filesystem paths. Exit status: 0 = no indicator within the specified scope, 1 = manual review required, 2 = incomplete/blocked. A clean report is not a guarantee. Disable shell output sharing if you redirect the report into a private file.
+It is **not** an autonomous penetration tester, vulnerability scanner, live authentication tester or security certification. A clean report is never proof that software is secure.
 
-Run the isolated tests:
+## Architecture
 
-    PYTHONDONTWRITEBYTECODE=1 python -m unittest -v
+<img src="architecture.svg" width="100%" alt="Explicit local files, guarded read-only access, independent checks, then redacted JSON evidence">
 
-The tool refuses links, special files, non-UTF-8 files, hidden/private paths, unsupported types, oversized or mutable files during reads. It accepts only explicit files: there is no recursive discovery. It is designed for a trusted local checkout; do not select directories or files you are not authorised to inspect.
+## Capabilities and boundaries
+
+| Area | Implemented now | Deliberate boundary |
+|---|---|---|
+| Source scope | Explicit relative files under an authorised local root; descriptor-based POSIX reads; rejects links, hidden/private paths, invalid text and oversized files | No recursive discovery, URLs or remote scanners |
+| Potential secrets | Heuristic indicators for credential-like names, prefixes/camelCase, common quoted assignments, annotations, dict/JS forms, limited YAML literals, selected token shapes and private-key header markers; numbered file and LF line; matched values redacted | False positives and false negatives are expected; no history, encoded secret or complete secret-detection coverage; not a verified leak |
+| Python syntax review | Literal dynamic-execution, deserialisation, enabled-shell, disabled-TLS and silent broad-exception patterns | Syntax only; no alias resolution, imports, data flow, execution or proof of exploitability |
+| Dependency inventory | Simple requirements files, PEP 621 pyproject.toml and package.json; exact pin status | No package installation, vulnerability feed, transitive resolution or auto-remediation |
+| Data handling | Offline spreadsheet-cell escaping helper | Does not read or modify production spreadsheets |
+| Authorisation | Recorded synthetic policy outcomes checked against a fixed contract | Does not authenticate to services, touch sessions or run a live access-control test |
+| Reporting | JSON report with status, warnings and limitations; incomplete review fails closed | Not a security guarantee |
+
+## Quick start
+
+On Linux/POSIX with Python 3.11 or newer, from the project directory:
+
+```bash
+python audit.py --root /path/to/your/authorised/source --file app.py --file requirements.txt
+```
+
+Only the explicit files are read. Standard-library-only runtime; no package installation required. Run `python audit.py --version` to identify the software version. Output on stdout deliberately omits filesystem paths. Files are numbered in their input order. Exit status **0** = no indicator within scope, **1** = review required, **2** = incomplete/blocked (including findings plus incomplete review), **3** = invalid invocation or unexpected internal error. Help/version exit 0. Keep reports private until reviewed.
+
+## Review scope and resource bounds
+
+The root must be a trusted local directory selected by the reviewer. Explicit absolute root components are opened from the filesystem root with no-follow directory handles; relative roots begin from the trusted current working directory. Root components containing parent traversal or symlinks are rejected. Each selected descendant uses the same POSIX descriptor-relative no-follow traversal. A selected file must be a single, regular file. Before and after each read, device, inode, size, modification/change timestamps and link status must match; a mismatch is incomplete, not success. This is not a sandbox for hostile filesystem owners or a system-wide file monitor.
+
+| Limit | Behaviour |
+|---|---|
+| 100 explicit files | Invalid or duplicate selection fails closed |
+| 512 KiB per file, 4 MiB total | Oversized files are refused |
+| 8,192 Unicode characters per line | Oversized lines are skipped by secret heuristics and marked incomplete; manifest entries are rejected |
+| 1,000 potential secret indicators and 1,000 Python findings | Collection retains no more than remaining capacity + one sentinel item per input; truncated report is incomplete |
+| 2,000 inventory entries | Same cap+one allocation rule; truncation is incomplete |
+| 50,000 AST nodes reviewed per Python file | Syntax/size/node limits mark the review incomplete; the parser itself operates on bounded file input |
+| Credential values and source snippets | Never intentionally included in reports; review package names before sharing |
+
+## Supported manifest grammar
+
+This tool intentionally supports only a subset of manifest formats. An unresolved item is not reported as a successful complete review.
+
+| Manifest | Supported inventory | Not supported |
+|---|---|---|
+| requirements*.txt | Package names, optional simple extras, simple numeric version comparisons joined by comma, blank lines and full-line comments | Environment markers, inline comments, direct/URL/path references, pip flags, recursively included files, hashes |
+| pyproject.toml | PEP 621 project dependencies, optional dependencies, build-system requirements with the same restricted requirement grammar | Dynamic dependencies, dependency-groups, Poetry/PDM/uv-specific definitions, dependency resolution |
+| package.json | dependencies, devDependencies, optionalDependencies, peerDependencies; simple versions, basic single-prefix ranges and limited tags (latest/next/beta/alpha), whitespace-separated terms | npm aliases, URL/git/path/workspace references, overrides, resolutions, workspaces, bundle/pnpm configuration, arbitrary tags and unsupported range syntax |
+
+Explicitly selected common lockfiles are refused as unsupported_manifest_type. Hashes and resolved lockfile information are not supported: an exact pin does not imply a verified content hash. Only the package name, ecosystem, section, file index and exact-pin boolean are emitted. No version strings, arbitrary constraints, URL or source paths are emitted. Package names are public-facing metadata when safe to share; they may still disclose private project details. This tool does not establish whether a pin is secure, whether an entry is installed, or which transitive versions resolve.
+
+## Report schema and ordering
+
+The JSON format is identified by `schema: defensive-source-audit/1` and `tool_version`. The top-level report contains:
+
+- Scope, file count, scanned file count and manifest/Python files reviewed.
+- One-based file index for findings, warnings and inventory in the order files were explicitly supplied; no file path in JSON. LF defines line numbering (CRLF is accepted). Secret findings contain line, indicator, classification and redacted value. Python syntax findings contain line, rule, heuristic severity, classification and redacted value.
+- Inventory in fixed manifest-section order, with stable sorting of npm dependency keys and optional dependency groups; secret findings use sorted rule order on each line. Python findings are sorted by line and rule. No clock or random field is included; identical files, input order, software and settings produce byte-identical JSON.
+- Status, warnings, limitations and a count of recognised placeholder literals suppressed by the heuristic; this count relates only to processed lines, never includes original values or hashes. `network_calls: 0` and `source_modified: false` describe design invariants of the tool, not measured system telemetry. Unit tests check selected behaviours, not every possible environment.
+
+| Warning category | Representative codes |
+|---|---|
+| File scope or stability | invalid_file_list, unsafe_path, unsafe_root, excluded_path, unsupported_file_type, unsupported_manifest_type, root_unavailable, secure_file_open_unavailable, not_single_regular_file, size_limit, file_unavailable_or_link, file_changed_during_read |
+| Content decoding | binary_file, non_utf8_file, line_length_limit |
+| Collection / Python syntax | indicator_output_limit, python_static_output_limit, inventory_output_limit, python_syntax_node_limit, python_syntax_review_unavailable |
+| Internal CLI error | internal_error (fixed minimal JSON diagnostic; no exception text) |
+| Manifest parsing | duplicate_json_keys, invalid_manifest, nonstandard_json_number, invalid_project_table, manifest_unresolved_entries |
+
+Unsupported individual manifest entries are counted under manifest_unresolved_entries, without exposing the rejected values. An incomplete report can include partial findings; it must not be treated as a pass.
+
+The exact [JSON Schema](report.schema.json) accompanies the report. An [actual synthetic output](SYNTHETIC-REPORT.json) is checked against a reproducible fixture in the test suite.
+
+## Verified test evidence
+
+- **45 isolated unit tests** passed locally in Python 3.12 for v0.2.0.
+- **v0.1.0: 3 successful GitHub Actions matrix jobs** on Python 3.11, 3.12 and 3.13 in the [first published CI run](https://github.com/cagdasinalaof/defensive-source-audit/actions/runs/52093139879). The current workflow badge links to GitHub’s latest test runs; the initial workflow ran successfully with a Node runtime deprecation notice from its pinned official actions.
+- Tested: scope rejection, link/file safety, redaction, direct dependency inventory, malformed input, bounded output, spreadsheet helper, recorded permission fixtures, forbidden network primitives, Python pattern detection and redaction, syntax and AST bounds, safe literal options and exception-handling fixtures, bounded output allocation, long lines, file identity change, unsupported grammar deterministic repeated output, additional credential syntax, suppression, lockfiles, root path validation, LF numbering, CLI statuses and golden output.
+
+Run the tests yourself:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python -m unittest -v
+```
+
+These tests are synthetic and local. No production system, model service or external target is tested by this workflow.
+
+### Actual synthetic demonstration
+
+A temporary test directory contained a fictional app.py with one deliberately artificial credential-like string (not a real secret) and a dynamic-execution syntax example; requirements.txt contained one invented exact-pinned dependency. The inspected source was never imported or executed. The CLI was executed against those two explicit files. It returned exit status 1, with the following actual output:
+
+```json
+{
+  "schema": "defensive-source-audit/1",
+  "tool_version": "0.2.0",
+  "scope": "explicit-local-source-files-only",
+  "file_count": 2,
+  "scanned_files": 2,
+  "warnings": [],
+  "indicators": [
+    {
+      "file_index": 1,
+      "line": 1,
+      "indicator": "credential_named_literal",
+      "classification": "potential",
+      "value": "[REDACTED]"
+    }
+  ],
+  "suppression_counts": {
+    "placeholder_literal_suppressed": 0
+  },
+  "python_static_findings": [
+    {
+      "file_index": 1,
+      "line": 2,
+      "rule": "dynamic_execution_call",
+      "severity": "high",
+      "classification": "potential",
+      "value": "[REDACTED]"
+    }
+  ],
+  "python_files_reviewed": 1,
+  "dependency_inventory": [
+    {
+      "file_index": 2,
+      "ecosystem": "python",
+      "section": "requirements",
+      "name": "example-package",
+      "exact_pin": true
+    }
+  ],
+  "manifests_scanned": 1,
+  "network_calls": 0,
+  "source_modified": false,
+  "limitations": [
+    "heuristic potential indicators, not proven leaks",
+    "inventory only; no CVE or transitive dependency resolution",
+    "syntax-only Python rules; not dataflow or full vulnerability analysis",
+    "network_calls and source_modified are design invariants, not measured telemetry",
+    "not a penetration test or security guarantee"
+  ],
+  "status": "review_required"
+}
+```
+
+The value is redacted. The report shows its own scope, limitations, two scanned files, with the tool’s local-only/read-only design invariants displayed. Package details in this example are fictional; no packages were installed.
 
 ## Design decisions and upstream reference review
 
@@ -37,6 +180,8 @@ These projects inspired the selection of defensive categories only; **no third-p
 
 Metadata/manifests checked 27 December 2026. Repository-wide supply-chain safety or absence of vulnerabilities was not established. If a later release integrates another project, pin a reviewed release and digest, retain its licence/notices, audit resolved dependencies and document attribution. Upstream references do not imply affiliation or endorsement.
 
-## Release status
+## Release, attribution and contribution
 
-Version 0.1.0 is the initial release candidate, pending publication and CI verification. The original source code is provided under the MIT licence (see LICENSE). The included tests exercise local, synthetic fixtures only, not production applications. The GitHub workflow uses a standard Linux runner and pinned official GitHub Actions to run the unit tests without installing project dependencies or contacting target systems. It does not run external security scanners. Do not treat a successful test run as a complete security assessment.
+Original code by **Çağdaş İNAL**, under [MIT licence](LICENSE). Version 0.2.0 adds Python syntax-only review. It builds on v0.1.0. Independent AI-assisted design/source reviews from Gemini and Claude informed the stricter bounds, reporting, manifest handling and documentation; neither reviewer executed the test suite. The local tests and linked CI runs supply separate test evidence. The [security policy](SECURITY.md) explains responsible private reporting. The [citation file](CITATION.cff) enables standard software citation without inventing a DOI.
+
+Use only on source you are authorised to review. [Contribution guidance](CONTRIBUTING.md) explains the scope. Contributions that improve offline data handling, clear diagnostics, tests and documentation are welcome. SARIF, CVE database integration, platform expansion and deeper semantic analysis are not implemented. Do not submit suspected secret values or private project data in public issues.

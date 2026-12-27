@@ -1,0 +1,51 @@
+{
+  "schema": "defensive-source-audit/1",
+  "tool_version": "0.2.0",
+  "scope": "explicit-local-source-files-only",
+  "file_count": 2,
+  "scanned_files": 2,
+  "warnings": [],
+  "indicators": [
+    {
+      "file_index": 1,
+      "line": 1,
+      "indicator": "credential_named_literal",
+      "classification": "potential",
+      "value": "[REDACTED]"
+    }
+  ],
+  "suppression_counts": {
+    "placeholder_literal_suppressed": 0
+  },
+  "python_static_findings": [
+    {
+      "file_index": 1,
+      "line": 2,
+      "rule": "dynamic_execution_call",
+      "severity": "high",
+      "classification": "potential",
+      "value": "[REDACTED]"
+    }
+  ],
+  "python_files_reviewed": 1,
+  "dependency_inventory": [
+    {
+      "file_index": 2,
+      "ecosystem": "python",
+      "section": "requirements",
+      "name": "example-package",
+      "exact_pin": true
+    }
+  ],
+  "manifests_scanned": 1,
+  "network_calls": 0,
+  "source_modified": false,
+  "limitations": [
+    "heuristic potential indicators, not proven leaks",
+    "inventory only; no CVE or transitive dependency resolution",
+    "syntax-only Python rules; not dataflow or full vulnerability analysis",
+    "network_calls and source_modified are design invariants, not measured telemetry",
+    "not a penetration test or security guarantee"
+  ],
+  "status": "review_required"
+}

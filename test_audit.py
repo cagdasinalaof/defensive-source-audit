@@ -120,5 +120,225 @@ class AuditTest(unittest.TestCase):
         del observed["member_to_admin_route"]
         self.assertEqual(audit.fixture_contract(observed)["status"],"incomplete")
 
+    def test_python_syntax_only_review(self):
+        # Synthetic source is parsed as syntax only; none of it is executed.
+        self.file("app.py", """import pickle, subprocess, requests, os
+eval(value)
+exec(value)
+pickle.loads(value)
+subprocess.run(value, shell=True)
+os.system(value)
+requests.get(value, verify=False)
+try:
+    pass
+except Exception:
+    pass
+""")
+        report = self.run_files("app.py")
+        self.assertEqual(report["status"], "review_required")
+        self.assertEqual(report["python_files_reviewed"], 1)
+        self.assertEqual([x["rule"] for x in report["python_static_findings"]],
+                         ["dynamic_execution_call", "dynamic_execution_call",
+                          "deserialisation_requires_review", "subprocess_shell_enabled",
+                          "shell_execution_call", "tls_verification_disabled",
+                          "silent_broad_exception"])
+        self.assertTrue(all(x["value"]=="[REDACTED]" for x in report["python_static_findings"]))
+        self.assertEqual(report["network_calls"], 0)
+    def test_python_no_eval_of_inspected_source(self):
+        self.file("app.py", "raise RuntimeError('synthetic never executed')")
+        self.assertEqual(self.run_files("app.py")["status"],"no_indicator_within_scope")
+    def test_python_literal_security_options(self):
+        self.file("app.py", "subprocess.run(value, shell=False)\nrequests.get(value, verify=True)\n")
+        self.assertEqual(self.run_files("app.py")["python_static_findings"], [])
+    def test_python_syntax_error_redacted(self):
+        self.file("app.py", "unclosed_token (")
+        r=self.run_files("app.py")
+        self.assertEqual(r["status"],"incomplete")
+        self.assertNotIn("unclosed_token",json.dumps(r))
+        self.assertEqual(r["warnings"][0]["reason"],"python_syntax_review_unavailable")
+    def test_python_ast_node_limit(self):
+        self.file("app.py","n = 1")
+        with mock.patch.object(audit,"MAX_AST_NODES",2):
+            self.assertEqual(self.run_files("app.py")["status"],"incomplete")
+    def test_python_result_cap(self):
+        self.file("app.py","eval(value)\n"*3)
+        with mock.patch.object(audit,"MAX_FINDINGS",2):
+            r=self.run_files("app.py")
+            self.assertEqual(r["status"],"incomplete")
+            self.assertEqual(len(r["python_static_findings"]),2)
+    def test_python_static_report_omits_values(self):
+        self.file("app.py","eval('synthetic-unique-example')\n")
+        r=self.run_files("app.py")
+        self.assertNotIn("synthetic-unique-example",json.dumps(r))
+        self.assertEqual(r["python_static_findings"][0]["line"],1)
+    def test_python_specific_exception_not_flagged(self):
+        self.file("app.py","try:\n    pass\nexcept ValueError:\n    pass\n")
+        self.assertEqual(self.run_files("app.py")["python_static_findings"],[])
+
+    def test_long_line_marks_incomplete_without_regex(self):
+        # Large artificial line, never interpreted as a command or input payload.
+        self.file("huge.txt", "x" * (audit.MAX_LINE + 1) + "\n")
+        r = self.run_files("huge.txt")
+        self.assertEqual(r["status"], "incomplete")
+        self.assertEqual(r["warnings"], [{"file_index": 1, "reason": "line_length_limit"}])
+        self.assertEqual(r["indicators"], [])
+
+    def test_bounded_collections_cap_plus_one(self):
+        fake = "sk-" + "F" * 40
+        self.assertEqual(len(audit.indicators((fake+"\n")*20, 1, 2)), 3)
+        self.assertEqual(len(audit.python_static_review("eval(value)\n"*20, 1, 2)), 3)
+        items, rejected, yes = audit.inventory("requirements.txt", "sample==1.2.3\n"*20, 1, 2)
+        self.assertEqual(len(items), 3)
+        self.assertEqual(rejected, 0)
+        self.assertTrue(yes)
+
+    def test_inventory_global_cap(self):
+        self.file("requirements.txt", "sample==1.2.3\n"*20)
+        with mock.patch.object(audit, "MAX_INVENTORY", 2):
+            r = self.run_files("requirements.txt")
+            self.assertEqual(len(r["dependency_inventory"]), 2)
+            self.assertEqual(r["status"], "incomplete")
+            self.assertIn("inventory_output_limit", [x["reason"] for x in r["warnings"]])
+
+    def test_fstat_identity_change_fails_closed(self):
+        f = self.file("app.py", "value=1")
+        original = audit.os.fstat
+        for attr in ("st_dev","st_ino","st_size","st_mtime_ns","st_ctime_ns","st_nlink"):
+            count = 0
+            def changed(fd):
+                nonlocal count
+                val = original(fd)
+                count += 1
+                if count == 2:
+                    values = {k: getattr(val, k) for k in
+                              ("st_mode","st_nlink","st_dev","st_ino","st_size","st_mtime_ns","st_ctime_ns")}
+                    values[attr] += 1
+                    from types import SimpleNamespace
+                    return SimpleNamespace(**values)
+                return val
+            with self.subTest(attr=attr), mock.patch.object(audit.os, "fstat", side_effect=changed):
+                r = self.run_files("app.py")
+                self.assertEqual(r["status"], "incomplete")
+                self.assertEqual(r["warnings"][0]["reason"], "file_changed_during_read")
+
+    def test_unsupported_manifest_syntax_not_reported_as_complete(self):
+        self.file("requirements.txt", "sample==1.2.3; marker\n")
+        self.file("package.json", '{"dependencies":{"sample":"local/path"}}')
+        r = self.run_files("requirements.txt","package.json")
+        self.assertEqual(r["status"], "incomplete")
+        self.assertFalse(r["dependency_inventory"])
+        self.assertNotIn("local/path", json.dumps(r))
+
+    def test_deterministic_repeat_and_sorted_npm(self):
+        self.file("package.json", '{"dependencies":{"z":"1.2.3","a":"^2.0.0"}}')
+        one = self.run_files("package.json")
+        two = self.run_files("package.json")
+        self.assertEqual(json.dumps(one), json.dumps(two))
+        self.assertEqual([x["name"] for x in one["dependency_inventory"]], ["a","z"])
+        self.assertNotIn("1.2.3", json.dumps(one))
+
+    def test_root_final_symlink_rejected(self):
+        self.file("real/app.py","x=1")
+        (self.root/"linked-root").symlink_to(self.root/"real", target_is_directory=True)
+        self.assertEqual(audit.audit(str(self.root/"linked-root"), ["app.py"])["status"],"incomplete")
+
+    def test_version_flag(self):
+        import contextlib
+        from io import StringIO
+        capture = StringIO()
+        with mock.patch("sys.argv", ["audit.py", "--version"]), contextlib.redirect_stdout(capture):
+            with self.assertRaises(SystemExit) as ctx:
+                audit.main()
+        self.assertEqual(ctx.exception.code, 0)
+        self.assertEqual(capture.getvalue().strip(), audit.VERSION)
+
+    def test_named_credential_syntax_varieties(self):
+        self.file("example.py", 'DB_PASSWORD = "illustrative-placeholder-string"\napiKey: str = "illustrative-placeholder-string"\nrecord = {"clientSecret": "illustrative-placeholder-string"}\n')
+        self.file("example.js", 'const config = { authToken: "illustrative-placeholder-string" };\n')
+        self.file("example.yaml", 'servicePassword: illustrative-placeholder-string\n')
+        r = self.run_files("example.py", "example.js", "example.yaml")
+        self.assertEqual([(x["file_index"], x["line"]) for x in r["indicators"]], [(1,1),(1,2),(1,3),(2,1),(3,1)])
+        self.assertNotIn("illustrative-placeholder-string", json.dumps(r))
+
+    def test_named_literal_negatives_and_suppression(self):
+        self.file("example.py", 'ordinary = "normal unremarkable text"\napiKey = "placeholder"\nDB_PASSWORD = os.environ["PASSWORD"]\npublicKey = "public-information"\n')
+        self.file("example.yaml", 'apiKey: dummy_example_value\nservicePassword: ${PASSWORD}\n')
+        r = self.run_files("example.py","example.yaml")
+        self.assertFalse(r["indicators"])
+        self.assertEqual(r["suppression_counts"]["placeholder_literal_suppressed"],2)
+
+    def test_manifest_sections_not_silently_ignored(self):
+        self.file("pyproject.toml", '[project]\ndependencies=["sample==1.2.3"]\n[dependency-groups]\ndev=["devlib"]\n[tool.uv]\npackage=false\n')
+        self.file("package.json", '{"dependencies":{"sample":"1.2.3"},"overrides":{"sample":"2.1.0"},"workspaces":["local"]}')
+        r=self.run_files("pyproject.toml","package.json")
+        self.assertEqual(r["status"],"incomplete")
+        self.assertEqual(len(r["dependency_inventory"]),2)
+        self.assertEqual([x["count"] for x in r["warnings"]], [2,2])
+        self.assertNotIn("devlib",json.dumps(r))
+
+    def test_unsupported_lockfile_explicit_warning(self):
+        self.file("package-lock.json", "{}")
+        self.file("pnpm-lock.yaml", "dummy-lock")
+        self.file("uv.lock", "dummy-lock")
+        r=self.run_files("package-lock.json","pnpm-lock.yaml","uv.lock")
+        self.assertEqual(r["status"],"incomplete")
+        self.assertEqual([x["reason"] for x in r["warnings"]],["unsupported_manifest_type"]*3)
+
+    def test_root_ancestor_symlink_and_parent_rejected(self):
+        self.file("real/desc/app.py", "x = 1")
+        (self.root/"linked").symlink_to(self.root/"real", target_is_directory=True)
+        r=audit.audit(str(self.root/"linked"/"desc"),["app.py"])
+        self.assertEqual(r["status"],"incomplete")
+        self.assertEqual(r["warnings"][0]["reason"],"root_unavailable")
+        r=audit.audit(str(self.root/"real")+"/../real/desc",["app.py"])
+        self.assertEqual(r["warnings"][0]["reason"],"unsafe_root")
+        self.assertEqual(audit.audit(str(self.root/"real"/"desc"),["app.py"])["status"],"no_indicator_within_scope")
+
+    def test_lf_line_numbers_crlf(self):
+        self.file("example.txt", 'ordinary text\r\npassword="illustrative-placeholder-string"\r\n')
+        r=self.run_files("example.txt")
+        self.assertEqual(r["indicators"][0]["line"],2)
+
+    def test_cli_statuses_and_redacted_internal_error(self):
+        import contextlib
+        from io import StringIO
+        self.file("clean.py", "x=1")
+        self.file("finding.py", 'password="illustrative-placeholder-string"')
+        def invoke(names):
+            out=StringIO()
+            argv=["audit.py","--root",str(self.root)]
+            for n in names: argv.extend(["--file",n])
+            with mock.patch("sys.argv",argv), contextlib.redirect_stdout(out):
+                status=audit.main()
+            return status, json.loads(out.getvalue())
+        self.assertEqual(invoke(["clean.py"])[0],0)
+        self.assertEqual(invoke(["finding.py"])[0],1)
+        self.assertEqual(invoke(["missing.py"])[0],2)
+        status,r=invoke(["finding.py","missing.py"])
+        self.assertEqual(status,2)
+        self.assertTrue(r["indicators"])
+        with mock.patch.object(audit,"audit",side_effect=RuntimeError("synthetic-private-detail")):
+            status, r=invoke(["clean.py"])
+            self.assertEqual(status,3)
+            self.assertEqual(r["warnings"],[{"reason":"internal_error"}])
+            self.assertNotIn("synthetic-private-detail",json.dumps(r))
+
+    def test_cli_usage_error_is_fixed_and_redacted(self):
+        import contextlib
+        from io import StringIO
+        out = StringIO()
+        with mock.patch("sys.argv", ["audit.py","--invalid-private-argument"]), contextlib.redirect_stderr(out):
+            with self.assertRaises(SystemExit) as ctx:
+                audit.main()
+        self.assertEqual(ctx.exception.code,3)
+        self.assertNotIn("invalid-private-argument",out.getvalue())
+
+    def test_golden_synthetic_report(self):
+        self.file("app.py", 'password = "illustrative-fixture-only"\neval(value)\n')
+        self.file("requirements.txt", "example-package==1.2.3\n")
+        actual = self.run_files("app.py", "requirements.txt")
+        fixture = Path(__file__).with_name("SYNTHETIC-REPORT.json").read_text(encoding="utf-8")
+        self.assertEqual(json.dumps(actual, ensure_ascii=False, indent=2)+"\n", fixture)
+
 if __name__ == "__main__":
     unittest.main()

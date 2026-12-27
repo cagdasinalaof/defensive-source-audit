@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.4.1
+
+- Add bounded explicit credential families, limited unquoted configuration syntax within existing allowed text types and counted whole-variable reference suppression; ambiguous IDs remain review candidates.
+- Reject empty/comment-only structured dependency entries; classify a narrow supported numeric release-version grammar, including single-release and local equality pin forms.
+- Shared report semantic validation and JSON Schema status consistency checks.
+- Explicit comparison JSON inputs allow up to 2 MiB; ordinary source remains 512 KiB per file. Maximal valid synthetic report compared successfully, oversized input refused.
+- 90 local tests passed; own remote CI pending before release.
+
 ## v0.4.0
 
 - Extend narrowly scoped credential-name families and Compose-style environment-list literal recognition; support selected requirement filename/directory variants; fixed anonymous file-list diagnostics and output failure status.

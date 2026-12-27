@@ -1,6 +1,6 @@
 {
   "schema": "defensive-source-audit/1",
-  "tool_version": "0.4.0",
+  "tool_version": "0.4.1",
   "scope": "explicit-local-source-files-only",
   "file_count": 2,
   "scanned_files": 2,

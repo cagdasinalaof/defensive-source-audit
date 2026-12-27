@@ -224,7 +224,79 @@
           }
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "incomplete"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "warnings": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "review_required"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "warnings": {
+                "maxItems": 0
+              }
+            },
+            "anyOf": [
+              {
+                "properties": {
+                  "indicators": {
+                    "minItems": 1
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "python_static_findings": {
+                    "minItems": 1
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "no_indicator_within_scope"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "warnings": {
+                "maxItems": 0
+              },
+              "indicators": {
+                "maxItems": 0
+              },
+              "python_static_findings": {
+                "maxItems": 0
+              }
+            }
+          }
+        }
+      ]
     },
     {
       "type": "object",

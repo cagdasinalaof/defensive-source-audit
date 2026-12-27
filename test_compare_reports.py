@@ -99,3 +99,37 @@ class CompareReportsTest(unittest.TestCase):
                "--same-ordered-scope"], capture_output=True)
             self.assertEqual(result.returncode, 2)
             self.assertNotIn(before.encode(), result.stdout)
+
+
+    def test_maximum_valid_report_is_comparable(self):
+        # Generate real capped-size report using only artificial source and names.
+        self.file.write_text('password = "artificial-fixture-value"\neval(value)\n' * audit.MAX_FINDINGS)
+        scope = "scope" + "a"*55
+        deps = {"@" + scope + "/" + ("p" + str(i).zfill(4) + "b"*55): "1.2.3"
+                for i in range(audit.MAX_INVENTORY)}
+        (self.root/"package.json").write_text(json.dumps({"dependencies":deps},indent=2))
+        report = audit.audit(str(self.root),["sample.py","package.json"])
+        self.assertEqual(report["status"],"review_required")
+        self.assertEqual(len(report["indicators"]),audit.MAX_FINDINGS)
+        self.assertEqual(len(report["python_static_findings"]),audit.MAX_FINDINGS)
+        self.assertEqual(len(report["dependency_inventory"]),audit.MAX_INVENTORY)
+        raw = audit.render_report(report,"json")+"\n"
+        self.assertGreater(len(raw.encode()),audit.MAX_FILE)
+        self.assertLess(len(raw.encode()),audit.MAX_COMPARISON_REPORT)
+        for name in ("before.json","after.json"):
+            (self.root/name).write_text(raw)
+        cmd=[sys.executable,str(Path(compare_reports.__file__)),"--root",str(self.root),
+             "--before","before.json","--after","after.json","--same-ordered-scope"]
+        result=subprocess.run(cmd,capture_output=True,check=True)
+        self.assertNotIn(scope,result.stdout.decode())
+        ordinary=audit.audit(str(self.root),["before.json"])
+        self.assertEqual(ordinary["warnings"][0]["reason"],"size_limit")
+
+    def test_oversized_report_refused(self):
+        (self.root/"before.json").write_bytes(b" "*(audit.MAX_COMPARISON_REPORT+1))
+        (self.root/"after.json").write_text(json.dumps(self.after))
+        cmd=[sys.executable,str(Path(compare_reports.__file__)),"--root",str(self.root),
+             "--before","before.json","--after","after.json","--same-ordered-scope"]
+        result=subprocess.run(cmd,capture_output=True)
+        self.assertEqual(result.returncode,2)
+        self.assertEqual(json.loads(result.stdout)["reason"],"comparison_report_size_limit")

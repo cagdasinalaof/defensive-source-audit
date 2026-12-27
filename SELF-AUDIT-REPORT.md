@@ -1,4 +1,4 @@
-# Defensive Source Audit 0.4.0
+# Defensive Source Audit 0.4.1
 
 Status: Review required
 
@@ -6,7 +6,7 @@ Status: Review required
 - Files scanned: 12 / 12
 - Python files reviewed: 6
 - Manifest files inventoried: 0
-- Potential credential indicators: 9
+- Potential credential indicators: 11
 - Potential Python syntax findings: 0
 - Dependency inventory entries: 0
 - Recognised placeholder literals suppressed: 2
@@ -20,7 +20,9 @@ Status: Review required
 - File 2, line 337: `credential_named_literal` — potential, value `[REDACTED]`
 - File 2, line 424: `credential_named_literal` — potential, value `[REDACTED]`
 - File 2, line 476: `credential_named_literal` — potential, value `[REDACTED]`
+- File 2, line 600: `credential_named_literal` — potential, value `[REDACTED]`
 - File 10, line 19: `credential_named_literal` — potential, value `[REDACTED]`
+- File 10, line 106: `credential_named_literal` — potential, value `[REDACTED]`
 
 ## Dependency inventory
 - No emitted dependency entries.

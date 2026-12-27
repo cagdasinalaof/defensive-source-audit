@@ -1,0 +1,83 @@
+{
+  "schema": "defensive-source-audit/1",
+  "tool_version": "0.3.0",
+  "scope": "explicit-local-source-files-only",
+  "file_count": 8,
+  "scanned_files": 8,
+  "warnings": [],
+  "indicators": [
+    {
+      "file_index": 2,
+      "line": 47,
+      "indicator": "private_key_marker",
+      "classification": "potential",
+      "value": "[REDACTED]"
+    },
+    {
+      "file_index": 2,
+      "line": 256,
+      "indicator": "credential_named_literal",
+      "classification": "potential",
+      "value": "[REDACTED]"
+    },
+    {
+      "file_index": 2,
+      "line": 257,
+      "indicator": "credential_named_literal",
+      "classification": "potential",
+      "value": "[REDACTED]"
+    },
+    {
+      "file_index": 2,
+      "line": 298,
+      "indicator": "credential_named_literal",
+      "classification": "potential",
+      "value": "[REDACTED]"
+    },
+    {
+      "file_index": 2,
+      "line": 306,
+      "indicator": "credential_named_literal",
+      "classification": "potential",
+      "value": "[REDACTED]"
+    },
+    {
+      "file_index": 2,
+      "line": 337,
+      "indicator": "credential_named_literal",
+      "classification": "potential",
+      "value": "[REDACTED]"
+    },
+    {
+      "file_index": 2,
+      "line": 424,
+      "indicator": "credential_named_literal",
+      "classification": "potential",
+      "value": "[REDACTED]"
+    },
+    {
+      "file_index": 2,
+      "line": 476,
+      "indicator": "credential_named_literal",
+      "classification": "potential",
+      "value": "[REDACTED]"
+    }
+  ],
+  "suppression_counts": {
+    "placeholder_literal_suppressed": 2
+  },
+  "python_static_findings": [],
+  "python_files_reviewed": 2,
+  "dependency_inventory": [],
+  "manifests_scanned": 0,
+  "network_calls": 0,
+  "source_modified": false,
+  "limitations": [
+    "heuristic potential indicators, not proven leaks",
+    "inventory only; no CVE or transitive dependency resolution",
+    "syntax-only Python rules; not dataflow or full vulnerability analysis",
+    "network_calls and source_modified are design invariants, not measured telemetry",
+    "not a penetration test or security guarantee"
+  ],
+  "status": "review_required"
+}

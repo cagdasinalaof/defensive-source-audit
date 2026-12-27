@@ -1,0 +1,9 @@
+# Explicit public source-only review; no report files recursively included.
+audit.py
+test_audit.py
+README.md
+SECURITY.md
+CHANGELOG.md
+CONTRIBUTING.md
+report.schema.json
+SYNTHETIC-REPORT.json

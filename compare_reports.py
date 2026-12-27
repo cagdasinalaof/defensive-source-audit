@@ -47,8 +47,9 @@ def report_counts(doc: object) -> tuple:
     require(doc["schema"] == "defensive-source-audit/1" and
             doc["scope"] == "explicit-local-source-files-only")
     version = doc["tool_version"]
-    require(version in ("0.3.0", "0.4.0"))
+    require(version in ("0.3.0", "0.4.0", "0.4.1"))
     require(doc["status"] in ("review_required", "no_indicator_within_scope") and doc["warnings"] == [])
+    audit.validate_report_semantics(doc)
     require(all(uint(doc[k], audit.MAX_FILES) for k in COVERAGE))
     count = doc["file_count"]
     require(count > 0 and doc["scanned_files"] == count and
@@ -129,11 +130,11 @@ def main() -> int:
             raise audit.ScopeError("scope_attestation_required")
         require(args.before != args.after and args.before.lower().endswith(".json") and args.after.lower().endswith(".json"))
         fd = audit.open_root(args.root)
-        docs = [audit.strict_json(audit.decode(audit.read_file(fd, name, audit.MAX_FILE)))
+        docs = [audit.strict_json(audit.decode(audit.read_file(fd, name, audit.MAX_COMPARISON_REPORT, report_input=True)))
                 for name in (args.before, args.after)]
         result = compare(*docs, same_ordered_scope=True)
     except audit.ScopeError as exc:
-        reason = exc.args[0] if exc.args[0] in {"scope_attestation_required", "not_comparable"} else "invalid_or_unavailable_report"
+        reason = exc.args[0] if exc.args[0] in {"scope_attestation_required", "not_comparable", "comparison_report_size_limit"} else "invalid_or_unavailable_report"
         print(json.dumps({"status": "not_comparable", "reason": reason}, indent=2))
         return 2
     except Exception:

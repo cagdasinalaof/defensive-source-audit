@@ -1,4 +1,4 @@
-DEFENSIVE SOURCE AUDIT 0.4.0
+DEFENSIVE SOURCE AUDIT 0.4.1
 
 Status: Review required
 

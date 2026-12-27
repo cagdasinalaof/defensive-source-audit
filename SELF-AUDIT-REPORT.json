@@ -1,6 +1,6 @@
 {
   "schema": "defensive-source-audit/1",
-  "tool_version": "0.4.0",
+  "tool_version": "0.4.1",
   "scope": "explicit-local-source-files-only",
   "file_count": 12,
   "scanned_files": 12,
@@ -63,8 +63,22 @@
       "value": "[REDACTED]"
     },
     {
+      "file_index": 2,
+      "line": 600,
+      "indicator": "credential_named_literal",
+      "classification": "potential",
+      "value": "[REDACTED]"
+    },
+    {
       "file_index": 10,
       "line": 19,
+      "indicator": "credential_named_literal",
+      "classification": "potential",
+      "value": "[REDACTED]"
+    },
+    {
+      "file_index": 10,
+      "line": 106,
       "indicator": "credential_named_literal",
       "classification": "potential",
       "value": "[REDACTED]"

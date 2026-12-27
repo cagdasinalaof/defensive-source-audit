@@ -545,6 +545,75 @@ except Exception:
         with mock.patch("sys.argv",argv), mock.patch("builtins.print",side_effect=OSError("private-path-error")):
             self.assertEqual(audit.main(),3)
 
+    def test_structured_empty_dependencies_not_silent(self):
+        self.file("pyproject.toml", '[project]\ndependencies=["", "# not a requirement", "sample-lib==1"]\n[project.optional-dependencies]\nextra=[" "]\n[build-system]\nrequires=["# invalid"]\n')
+        r=self.run_files("pyproject.toml")
+        self.assertEqual(r["status"],"incomplete")
+        self.assertEqual(r["warnings"],[{"file_index":1,"reason":"manifest_unresolved_entries","count":4}])
+        self.assertEqual(len(r["dependency_inventory"]),1)
+        self.file("pyproject.toml", "[project]\ndependencies=[]\n")
+        self.assertEqual(self.run_files("pyproject.toml")["status"],"no_indicator_within_scope")
+
+    def test_requirement_pin_supported_subset_precise(self):
+        for spec in ("==1", "==1.2.3", "==1.2.3+local", "==1.2rc1", "==1.2.post1", "==1.2.dev1"):
+            with self.subTest(spec=spec):
+                self.assertTrue(audit.parse_req("sample-lib"+spec,1,"requirements")["exact_pin"])
+        for spec in ("==1.*", ">=1,<2", "~=1.2", "!=1.2+local"):
+            self.assertFalse(audit.parse_req("sample-lib"+spec,1,"requirements")["exact_pin"])
+        for spec in ("==1..2", "===1", "~=1", ">1.2+local", ">=1.*", "==1!2.0"):
+            with self.assertRaises(audit.ScopeError):
+                audit.parse_req("sample-lib"+spec,1,"requirements")
+        self.file("requirements.txt","sample-lib==1\nother-lib==1..2\n")
+        r=self.run_files("requirements.txt")
+        self.assertEqual(r["status"],"incomplete")
+        self.assertTrue(r["dependency_inventory"][0]["exact_pin"])
+        self.assertNotIn("1..2",json.dumps(r))
+
+    def test_report_semantic_contradictions(self):
+        self.file("app.py","x = 1")
+        r=self.run_files("app.py")
+        audit.validate_report_semantics(r)
+        for patch in ({"status":"review_required"},{"status":"incomplete"},
+                      {"scanned_files":0},{"python_files_reviewed":2},
+                      {"warnings":[{"reason":"unsafe_path"}]},
+                      {"dependency_inventory":[{"file_index":2}]}):
+            with self.subTest(patch=patch),self.assertRaises(audit.ScopeError):
+                audit.validate_report_semantics({**r,**patch})
+
+    def test_additional_reviewed_credential_families(self):
+        value="artificial-fixture-literal-890"
+        for key in ("SLACK_TOKEN","JWT_SECRET","APP_SECRET","SECRET_KEY_BASE"):
+            rows=audit.indicators(f'{key} = "{value}"',1)
+            self.assertEqual(len(rows),1)
+            self.assertNotIn(value,json.dumps(rows))
+        for key in ("slack_token_count","jwt_secret_name","app_secret_label","secret_key_base_length"):
+            self.assertFalse(audit.indicators(f'{key} = "{value}"',1))
+
+    def test_pure_reference_suppression_not_literal_default(self):
+        stats={"placeholder_literal_suppressed":0}
+        for value in ("${{ secrets.X }}", "${{ env.FAKE_NAME }}", "${EXAMPLE_VAR_LONG}", "$EXAMPLE_VAR_LONG"):
+            rows=audit.indicators(f'token: "{value}"',1,yaml=True,stats=stats)
+            self.assertFalse(rows)
+        self.assertEqual(stats["placeholder_literal_suppressed"],4)
+        for value in ("${EXAMPLE_VAR_LONG:-fictional-default}", "${{ secrets.X }}-suffix","my-secret-name"):
+            self.assertTrue(audit.indicators(f'secret: "{value}"',1,yaml=True))
+        self.assertTrue(audit.indicators('AWS_ACCESS_KEY_ID = "artificial-id-only"',1))
+
+    def test_unquoted_configuration_context_and_selection_policy(self):
+        value="artificial-fixture-literal-890"
+        self.file("example-config.txt",f"API_TOKEN={value}\nexport JWT_SECRET={value}\nENV APP_SECRET={value}\nARG SECRET_KEY_BASE={value}\n")
+        r=self.run_files("example-config.txt")
+        self.assertEqual(len(r["indicators"]),4)
+        self.assertNotIn(value,json.dumps(r))
+        self.file("application.py","JWT_SECRET=variable_name")
+        self.assertFalse(self.run_files("application.py")["indicators"])
+        self.file("example-config.txt","API_TOKEN=fixture_demo\nAPP_SECRET=${EXAMPLE_VAR}\npage_token=ordinary-fictional-value")
+        self.assertFalse(self.run_files("example-config.txt")["indicators"])
+        self.file("Dockerfile",f"ENV APP_SECRET={value}")
+        self.assertEqual(self.run_files("Dockerfile")["status"],"incomplete")
+        self.file("file.sh",f"export JWT_SECRET={value}")
+        self.assertEqual(self.run_files("file.sh")["status"],"incomplete")
+
     def test_published_source_self_audit_reproducible(self):
         root=str(Path(__file__).resolve().parent)
         names=audit.load_selection(root,"SELF-AUDIT-FILES.txt")
